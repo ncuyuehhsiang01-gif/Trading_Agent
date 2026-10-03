@@ -1,3 +1,9 @@
+"""L4 + L5：驗證 LLM 權重 → 修正或備援 → 輸出交易檔與決策紀錄
+
+用法：
+  python step3_validate.py          讀取 data/llm_result.json，輸出 output/
+  python step3_validate.py --test   用內建的錯誤權重測試驗證功能（不寫檔）
+"""
 import json, sys, glob, os
 from datetime import datetime
 import pandas as pd
@@ -6,10 +12,12 @@ from config import MIN_N, MAX_N, CAP
 TOL = 1e-4
 TODAY = datetime.now().strftime("%Y%m%d")
 
+
 def load_tradable():
     """可交易標的 = 步驟 1 有抓到資料的股票（保留 universe 順序）"""
     feat = pd.read_csv("data/features.csv", dtype={"code": str}, encoding="utf-8-sig")
     return list(feat["code"])
+
 
 def to_weights(holdings):
     w, reasons, dup = {}, {}, []
@@ -20,6 +28,7 @@ def to_weights(holdings):
         w[c] = w.get(c, 0) + h["weight"]
         reasons.setdefault(c, h.get("reason", ""))
     return w, reasons, dup
+
 
 def validate(w, tradable, dup=()):
     errs = []
@@ -42,6 +51,7 @@ def validate(w, tradable, dup=()):
         errs.append(f"權重加總 {s:.4f} ≠ 1")
     return errs
 
+
 def cap_weights(w, cap):
     """反覆裁切：超過上限的固定在 cap，剩餘權重依比例分給其他檔，直到沒有超標。"""
     fixed = set()
@@ -57,6 +67,7 @@ def cap_weights(w, cap):
             return {**{c: cap for c in fixed}, **scaled}
         fixed.update(over)
 
+
 def fix(w, tradable):
     w = {c: v for c, v in w.items() if c in tradable and v > 0}   # 去掉無效代號與非正權重
     if len(w) > MAX_N:                                            # 太多檔：保留權重最大的
@@ -64,6 +75,7 @@ def fix(w, tradable):
     if len(w) < MIN_N or len(w) * CAP < 1 - TOL:                  # 太少檔：無法修正
         return None
     return cap_weights(w, CAP)
+
 
 def fallback(tradable):
     files = sorted(f for f in glob.glob("output/portfolio_*.csv") if TODAY not in f)
@@ -74,6 +86,7 @@ def fallback(tradable):
             return w, f"沿用前一日組合（{os.path.basename(files[-1])}）"
     codes = tradable[:MAX_N]
     return {c: 1 / len(codes) for c in codes}, "等權重備援"
+
 
 def decide(result, tradable):
     if not result:
@@ -89,6 +102,7 @@ def decide(result, tradable):
     fb, note = fallback(tradable)
     return fb, {c: f"備援：{note}" for c in fb}, note, errs
 
+
 def save_output(w, reasons):
     df = pd.DataFrame([{"code": c, "weight": round(v, 6), "reason": reasons.get(c, "")}
                        for c, v in w.items()]).sort_values("weight", ascending=False)
@@ -96,6 +110,23 @@ def save_output(w, reasons):
     path = f"output/portfolio_{TODAY}.csv"
     df.to_csv(path, index=False, encoding="utf-8-sig")
     return path, df
+
+
+def save_report(result, status, errs):
+    """決策紀錄（決策報告的雛形）：市場看法、驗證結果、理由警告。"""
+    report = {
+        "date": TODAY,
+        "status": status,
+        "validation_errors": errs,
+        "market_view": (result or {}).get("market_view"),
+        "market_view_reason": (result or {}).get("market_view_reason"),
+        "reason_warnings": (result or {}).get("warnings", []),
+    }
+    path = f"output/report_{TODAY}.json"
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(report, f, ensure_ascii=False, indent=2)
+    return path
+
 
 # ===== 測試案例：故意餵入錯誤權重 =====
 CASES = {
@@ -107,6 +138,7 @@ CASES = {
     "代號重複":    [("2330", .3), ("2330", .3), ("2454", .4)],
     "只有 2 檔":   [("2330", .5), ("2454", .5)],
 }
+
 
 def run_tests(tradable):
     all_ok = True
@@ -120,13 +152,11 @@ def run_tests(tradable):
             print(f"    偵測：{e}")
         print("    結果：" + ", ".join(f"{c}={v:.3f}" for c, v in w.items()))
     print("\n全部測試通過" if all_ok else "\n有測試失敗")
+    return all_ok
 
-if __name__ == "__main__":
+
+def main():
     tradable = load_tradable()
-    if "--test" in sys.argv:
-        run_tests(tradable)
-        sys.exit()
-
     try:
         with open("data/llm_result.json", encoding="utf-8") as f:
             result = json.load(f)
@@ -135,8 +165,18 @@ if __name__ == "__main__":
 
     w, reasons, status, errs = decide(result, tradable)
     path, df = save_output(w, reasons)
+    report_path = save_report(result, status, errs)
+
     print(f"狀態：{status}")
     for e in errs:
         print(f"  偵測到：{e}")
     print(df.to_string(index=False))
-    print(f"\n已輸出：{path}")
+    print(f"\n已輸出：{path}、{report_path}")
+    return status
+
+
+if __name__ == "__main__":
+    if "--test" in sys.argv:
+        run_tests(load_tradable())
+    else:
+        main()
