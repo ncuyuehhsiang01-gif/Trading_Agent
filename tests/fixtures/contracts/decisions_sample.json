@@ -1,0 +1,25 @@
+[
+  {
+    "decision_id": "D1",
+    "ticker": "2330",
+    "action": "TRIM",
+    "target_weight": 0.23,
+    "inference_refs": [
+      "I1"
+    ],
+    "risk_check": "調整後仍為第一大持股，距 25% 上限保留 2% 緩衝；釋出資金支應 D2 建倉",
+    "funding_for": [
+      "D2"
+    ]
+  },
+  {
+    "decision_id": "D2",
+    "ticker": "2891",
+    "action": "BUY",
+    "target_weight": 0.045,
+    "inference_refs": [
+      "I2"
+    ],
+    "risk_check": "新建部位 4.5% ≤ 個股 10% 上限；新增後持股 25 檔 ∈ [20,30]"
+  }
+]

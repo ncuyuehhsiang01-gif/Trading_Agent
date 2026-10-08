@@ -56,6 +56,7 @@ def weight_cap(code: str) -> float:
 # ======================================================================
 
 SCHEMA_VERSION = "4.2"
+DPLAN_SCHEMA_PATH = "tests/fixtures/official/D-Plan.schema.json"   # 官方 schema v4.2（原檔，不要修改）
 MODEL_PROVIDER = "google"         # agent_metadata.model_provider；換供應商時一起改（model_version 由 llm.py 回傳）
 
 # D-Plan 各層數量上限（官方 schema v4.2）

@@ -1,6 +1,7 @@
 .env
 .venv/
 __pycache__/
+.pytest_cache/
 
 # 執行產出：不進 git，但每日備份到雲端硬碟（抽檢與 12/2 審查的證據）
 /logs/
