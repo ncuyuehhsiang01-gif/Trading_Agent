@@ -1,8 +1,83 @@
-"""全專案共用的設定。規則改動只改這裡，step2（prompt）和 step3（驗證）會同步。"""
+"""全專案共用設定。
 
-# ===== 投資組合規則 =====
-# 5 檔測試用；換成 150 檔時改成 10, 20, 0.10
-MIN_N, MAX_N, CAP = 3, 5, 0.40
+分成三個區塊（協作約定第 6 節）：
+  [共用] 官方規則與介面路徑：數值以官方文件為準，A 維護；要改先通知 B。
+  [A]    Agent 決策與 D-Plan 輸出用的常數：A 新增與修改。
+  [B]    資料、特徵、股數換算與帳務用的常數：B 新增與修改。
+各自只在自己的區塊新增常數；改動既有數值要先通知對方。
+"""
 
-# ===== 資料 =====
-HISTORY_PERIOD = "3mo"   # 抓多久的歷史資料（至少要能算 20 日指標）
+# ======================================================================
+# [共用] 官方競賽規則（來源：claude/官方_ 文件、AI_CUP_MVP_實作指南 第 1 節）
+# ======================================================================
+
+TEAM_ID = "TEAM_000"          # TODO：報名後填入主辦方配發的隊伍代號（照抄，格式 ^[A-Za-z0-9_-]{1,32}$）
+TIMEZONE = "Asia/Taipei"      # 所有日期與時間一律以台北時間計算
+
+# ----- 本金與費用 -----
+INITIAL_CAPITAL = 1_000_000_000   # 虛擬本金 10 億元
+FEE_RATE = 0.001425               # 手續費 0.1425%，買賣皆收
+SELL_TAX_RATE = 0.003             # 證交稅 0.3%，只在賣出時收
+LOT_SIZE = 1000                   # 只能整股交易，委託股數須為 1000 的倍數
+
+# ----- 投資組合限制 -----
+MIN_HOLDINGS = 20                 # 每日持股檔數下限
+MAX_HOLDINGS = 30                 # 每日持股檔數上限
+WEIGHT_CAP_DEFAULT = 0.10         # 一般個股權重上限
+WEIGHT_CAP_OVERRIDES = {"2330": 0.25}   # 個別例外：台積電上限 25%
+CASH_MIN = 0.0                    # 現金不可為負
+CASH_MAX = 0.25                   # 現金須「低於」25%（等於 25% 也算違規）
+OVERWEIGHT_GRACE_DAYS = 5         # 因漲價超過上限有 5 個交易日寬限；因加碼超限當日即警告
+ACTIVE_SHARE_MIN = 0.20           # 前 10 大與任一主動型 ETF 比較，Active Share 不得低於 20%
+
+# ----- D-Plan 宣告 -----
+POSTURE_HOLD_TOLERANCE = 0.02     # posture=hold 時，|買進 − 賣出| ≤ 2% 淨值
+
+# ----- 提交時間（台北時間）-----
+SUBMIT_OPEN = "19:30"             # 前一個「日曆日」19:30 開始收件
+SUBMIT_CLOSE = "08:55"            # 交易日 T 當天 08:55 截止
+MAX_SUBMISSIONS_PER_DAY = 25
+
+# ----- 介面檔案路徑（協作約定第 5 節）-----
+UNIVERSE_PATH = "universe.csv"               # 官方標的池 150 檔：code,name,market,list_order
+OFFICIAL_DIR = "data/official"               # ② 官方價量 YYYY-MM-DD.csv 與 .sources.json
+FEATURES_DIR = "data/features"               # ② 特徵表 YYYY-MM-DD.csv 與 .sources.json
+STATE_DIR = "state"                          # ③ 帳務狀態 portfolio_YYYY-MM-DD.json
+OUTPUT_DIR = "output"                        # D-Plan 輸出
+
+
+def weight_cap(code: str) -> float:
+    """回傳該股票的權重上限（2330 為 0.25，其他為 0.10）。"""
+    return WEIGHT_CAP_OVERRIDES.get(str(code), WEIGHT_CAP_DEFAULT)
+
+
+# ======================================================================
+# [A] Agent 決策與 D-Plan 輸出（A 維護）
+# ======================================================================
+
+SCHEMA_VERSION = "4.2"
+MODEL_PROVIDER = "google"         # agent_metadata.model_provider；換供應商時一起改（model_version 由 llm.py 回傳）
+
+# D-Plan 各層數量上限（官方 schema v4.2）
+MAX_SOURCES = 50
+MAX_OBSERVATIONS = 100
+MAX_INFERENCES = 60
+MAX_DECISIONS = 30
+MAX_NO_TRADE_DECISIONS = 30
+MAX_ORDERS = 30
+
+LLM_MAX_REWRITES = 2              # 驗證不通過時，附錯誤訊息退回 LLM 重寫的次數上限
+
+# 本隊自訂的安全緩衝（非官方規則，可調）：宣告與下單時離 0% / 25% 留點距離，
+# 因為實際以當日均價成交，現金比會和用前日收盤價試算的結果略有偏移。
+DEFAULT_CASH_RANGE = (0.02, 0.15)
+
+# ----- 舊版相容（step2_agent.py、step3_validate.py 仍在使用；A2/A6 改寫後刪除）-----
+MIN_N, MAX_N, CAP = MIN_HOLDINGS, MAX_HOLDINGS, WEIGHT_CAP_DEFAULT
+
+
+# ======================================================================
+# [B] 資料、特徵、股數換算與帳務（B 維護）
+# ======================================================================
+
+HISTORY_PERIOD = "3mo"            # yfinance 抓取的歷史長度（至少要能算 20 日指標）

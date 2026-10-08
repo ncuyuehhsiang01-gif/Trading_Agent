@@ -136,6 +136,7 @@ LLM 結果 ──▶ 驗證通過？ ── 是 ──▶ 「通過」
 ```
 Trading_Agent/
 ├── .env                 # API key（不上傳）
+├── .env.example         # .env 的範本（金鑰名稱，不含值）
 ├── .gitignore
 ├── README.md
 ├── requirements.txt     # 套件版本
@@ -162,7 +163,7 @@ Trading_Agent/
 
 ### 需求
 
-- Python 3.11 以上（開發環境使用 3.12／3.13）
+- Python 3.13（兩人使用同一個小版本；`.python-version` 標記為 3.13）
 - Git 或 GitHub Desktop
 - Gemini API key（[Google AI Studio](https://aistudio.google.com/apikey)）
 
@@ -190,7 +191,7 @@ Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 
 **3. 建立 `.env`**
 
-在 VS Code 中新增 `.env`（不要用 PowerShell 的 `echo` 建立，會變成 UTF-16 編碼）：
+在 VS Code 中把 `.env.example` 複製一份並改名為 `.env`，填入金鑰（不要用 PowerShell 的 `echo` 建立，會變成 UTF-16 編碼）：
 
 ```
 GEMINI_API_KEY=你的key
@@ -256,20 +257,24 @@ cd <專案路徑>\Trading_Agent
 
 ### 規則參數（`config.py`）
 
-```python
-MIN_N, MAX_N, CAP = 3, 5, 0.40   # 5 檔測試用
-```
+`config.py` 分成三個區塊（見協作約定第 6 節）：
 
-換成 150 檔時改為 `10, 20, 0.10`，並替換 `universe.csv`。
-建議 `universe.csv` 依**市值由大到小**排序，因為等權重備援會取清單前 `MAX_N` 檔。
+- **[共用]** 官方規則（20–30 檔、2330 上限 0.25／其他 0.10、現金 0–25%、本金、手續費、證交稅、`TEAM_ID`）與介面檔案路徑，由 A 維護
+- **[A]** Agent 決策與 D-Plan 輸出用的常數
+- **[B]** 資料、特徵、股數換算與帳務用的常數
+
+個股上限請用 `weight_cap(code)` 取得，不要直接寫死 0.10。
+`MIN_N, MAX_N, CAP` 只為舊版 step2／step3 保留，改寫後刪除。
 
 ### 標的池（`universe.csv`）
 
 ```
-code,market
-2330,上市
-6488,上櫃
+code,name,market,list_order
+2330,台積電,上市,1
+5274,信驊,上櫃,1
 ```
+
+內容為官方標的池 150 檔（上市 100、上櫃 50），與 `claude/官方_標的池150檔.csv` 相同，不要自行增刪。
 
 `market` 只能填「上市」或「上櫃」。用 Excel 編輯時請另存為「CSV UTF-8」。
 
@@ -334,8 +339,10 @@ Gemini 改用付費方案不需改程式，在同一個 Google Cloud 專案開�
 新增套件後要更新 `requirements.txt`：
 
 ```powershell
-pip freeze > requirements.txt
+python -m pip freeze | Out-File -Encoding utf8 requirements.txt
 ```
+
+不要用 `pip freeze > requirements.txt`：Windows PowerShell 的 `>` 會存成 UTF-16，GitHub 上會顯示成亂碼。
 
 ---
 
@@ -352,7 +359,7 @@ pip freeze > requirements.txt
 
 ### 待辦（開發）
 
-- [ ] 取得 150 檔官方清單，依市值排序整理成 `universe.csv`
+- [x] 取得 150 檔官方清單，整理成 `universe.csv`（2026-10-08）
 - [ ] L5 對齊官方交易書格式
 - [ ] L6 排程：選定執行環境（本機工作排程器／雲端主機／GitHub Actions）
 - [ ] L6 失敗通知
