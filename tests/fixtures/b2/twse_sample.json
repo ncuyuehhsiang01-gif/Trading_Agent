@@ -1,0 +1,6 @@
+[
+{"Date":"1151008","Code":"0050","Name":"元大台灣50","TradeVolume":"30000000","TradeValue":"6000000000","OpeningPrice":"200.00","HighestPrice":"201.00","LowestPrice":"199.00","ClosingPrice":"200.50","Change":"0.5000","Transaction":"50000"},
+{"Date":"1151008","Code":"2330","Name":"台積電","TradeVolume":"25,000,000","TradeValue":"37,012,500,000","OpeningPrice":"1475.00","HighestPrice":"1490.00","LowestPrice":"1470.00","ClosingPrice":"1,480.00","Change":"5.0000","Transaction":"80000"},
+{"Date":"1151008","Code":"2317","Name":"鴻海","TradeVolume":"26000000","TradeValue":"6474000000","OpeningPrice":"248.00","HighestPrice":"250.00","LowestPrice":"247.00","ClosingPrice":"248.50","Change":"-1.0000","Transaction":"30000"},
+{"Date":"1151008","Code":"2891","Name":"中信金","TradeVolume":"0","TradeValue":"0","OpeningPrice":"--","HighestPrice":"--","LowestPrice":"--","ClosingPrice":"--","Change":"0.0000","Transaction":"0"}
+]

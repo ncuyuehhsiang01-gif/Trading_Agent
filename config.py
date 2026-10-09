@@ -86,3 +86,13 @@ HISTORY_PERIOD = "3mo"            # yfinance 抓取的歷史長度（至少要�
 # ----- B1 交易日曆 -----
 HOLIDAYS_PATH = "trade_holidays.csv"   # 休市日清單（進 git）；來源為 TWSE 休市日 OpenAPI，執行 python trade_calendar.py --update 更新
 TWSE_HOLIDAY_URL = "https://openapi.twse.com.tw/v1/holidaySchedule/holidaySchedule"
+
+# ----- B2 官方價量 -----
+TWSE_DAILY_URL = "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"            # 上市個股日收盤價量（只提供最新一天）
+TPEX_DAILY_URL = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes"  # 上櫃股票每日收盤行情（只提供最新一天）
+FETCH_RETRIES = 3                 # 抓取失敗時的重試次數
+FETCH_TIMEOUT = 30                # 每次請求的逾時秒數
+FETCH_BACKOFF_SEC = 5             # 重試間隔（第 n 次等 n × 5 秒）
+OFFICIAL_READY_TIME = "17:00"     # 交易日幾點後視為當天資料已公布（collect_daily 預設日期用；實際以資料日期檢查為準）
+OFFICIAL_CONTENT_TIME = "13:30"   # sources 的 content_as_of：資料描述的是當日 13:30 收盤
+COLLECT_LOG_PATH = "logs/collect_history.csv"   # 每次收集的執行紀錄
