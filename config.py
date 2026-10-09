@@ -82,3 +82,7 @@ MIN_N, MAX_N, CAP = MIN_HOLDINGS, MAX_HOLDINGS, WEIGHT_CAP_DEFAULT
 # ======================================================================
 
 HISTORY_PERIOD = "3mo"            # yfinance 抓取的歷史長度（至少要能算 20 日指標）
+
+# ----- B1 交易日曆 -----
+HOLIDAYS_PATH = "trade_holidays.csv"   # 休市日清單（進 git）；來源為 TWSE 休市日 OpenAPI，執行 python trade_calendar.py --update 更新
+TWSE_HOLIDAY_URL = "https://openapi.twse.com.tw/v1/holidaySchedule/holidaySchedule"
