@@ -101,11 +101,11 @@ def test_full_sample_passes(full, state, prev_close):
 
 def test_official_positive_example_has_no_number_errors(state, prev_close):
     """官方正例（節錄版）只有持股覆蓋錯誤，那是 A 的結構檢查；數字類應全過。"""
-    assert check_numbers(_json("official/D-Plan_TEAM_042_2026-10-27.json"), state, prev_close) == []
+    assert check_numbers(_json("official/D-Plan_TEAM_042_2026-10-28.json"), state, prev_close) == []
 
 
 def test_official_negative_example(state, prev_close):
-    errs = check_numbers(_json("official/D-Plan_TEAM_043_2026-10-27.json"), state, prev_close)
+    errs = check_numbers(_json("official/D-Plan_TEAM_043_2026-10-28.json"), state, prev_close)
     assert _has(errs, "D1", "2330", "3,000", "2,000")             # 股數不符
     assert _has(errs, "reduce", "2,650,000")                      # 嘴上保守、手上淨買超
     assert _has(errs, "3.75%", "8.00%", "15.00%")                 # 現金不在宣告區間

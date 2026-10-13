@@ -97,3 +97,7 @@ FETCH_BACKOFF_SEC = 5             # 重試間隔（第 n 次等 n × 5 秒）
 OFFICIAL_READY_TIME = "17:00"     # 交易日幾點後視為當天資料已公布（collect_daily 預設日期用；實際以資料日期檢查為準）
 OFFICIAL_CONTENT_TIME = "13:30"   # sources 的 content_as_of：資料描述的是當日 13:30 收盤
 COLLECT_LOG_PATH = "logs/collect_history.csv"   # 每次收集的執行紀錄
+
+# ----- B4 帳務 -----
+DATAPACK_PATTERN = "state/datapack_{trade_date}.json"   # DataPack 存檔位置；日期 = DataPack 的 trade_date（要繳交的那一天）
+RECONCILE_CASH_TOL = 1000.0       # TODO：自算與 DataPack 的現金／淨值容差（元）；官方費用取整方式確認後收緊
