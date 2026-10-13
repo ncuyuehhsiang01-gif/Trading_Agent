@@ -1,6 +1,7 @@
 # 介面約定（contracts.md）
 
-版本：v1.0（C1 草稿，2026-10-08）｜狀態：A 起草，**待 B 確認**
+版本：v1.1（2026-10-13）｜狀態：A、B 已確認（C1 於 2026-10-13 合併）
+修訂：v1.0（10/8）A 起草、B 於 10/9 確認；v1.1（10/13）修正 ① 日期範例（B-N1）、寫明 A／B 檢查分工（B-N3）、M1 預期結果改為實測結果
 來源：`claude/協作約定.md` 第 5 節。兩者不一致時以本檔為準，並同步更新協作約定。
 變更規則：須 A、B 兩人同意，且與程式、範例檔放在同一個 Pull Request（協作約定第 9.4 節）。
 
@@ -30,7 +31,8 @@ prev_trade_date(d: date) -> date         # T 的前一個交易日（取收盤�
 ```
 
 - `now` 沒有時區時視為台北時間。
-- 例：週日 2026-10-25 20:00 → `next_trade_date` 回傳 2026-10-26；`prev_trade_date(2026-10-26)` 回傳 2026-10-23。
+- 例：2026-10-26（週一）光復節補假休市，所以週日 2026-10-25 20:00 → `next_trade_date` 回傳 2026-10-27；`prev_trade_date(2026-10-27)` 回傳 2026-10-23。
+- 休市日來自 `trade_holidays.csv`（TWSE 休市日 OpenAPI，`python trade_calendar.py --update` 更新）。
 
 ---
 
@@ -144,11 +146,28 @@ check_numbers(dplan, state, prev_close) -> list[str]
 5. posture：`increase` → net_flow > 0；`reduce` → net_flow < 0；`hold` → |net_flow| ≤ 2% nav
 6. 委託後現金比落在 `target_cash_pct_range` 內，且下限 ≤ 上限
 7. funding_for：拿掉所有標記 funding_for 的賣出後，現金比必須低於宣告下限
-8. Active Share（B6 完成後加入）
+8. Active Share：前 15 大持股對各主動型 ETF 前 15 大，不得低於 15%（`config.ACTIVE_SHARE_MIN`、`ACTIVE_SHARE_TOP_N`；B6 完成後加入）
+
+B3 另外檢查（B-N3）：action 與持股相符（BUY 只能新建倉、ADD 要加碼、TRIM 保留部位、SELL_ALL 權重為 0）、
+BUY／ADD 必須在 150 檔內、funding_for 只能標在 TRIM／SELL_ALL 且指向同日 BUY／ADD。
+個股超限分兩種：當日有買進 → 立即報錯；漲價超限 → 讀 state 的 `overweight_days`（P-A5），滿 5 個交易日才報錯。
 
 訊息寫成 LLM 看得懂的句子，帶出 decision_id 或代號與數字，例如：
-`D1（2330）委託 SELL 3000 股，但依官方公式應為 SELL 2000 股`、
-`posture 宣告 reduce，但委託淨買超 2,650,000 元`。
+`D1（2330）委託 SELL 3,000 股，但依官方公式應為 SELL 2,000 股`、
+`posture 宣告 reduce（淨賣超），但委託淨買超 2,650,000 元`。
+
+### 檢查分工（A 的 dplan_check 與 B 的 check_numbers 不重複）
+
+| 檢查 | 負責 |
+| --- | --- |
+| 官方 schema（欄位、型別、格式、數量上限） | A `check_schema` |
+| ID 連號、無前導零、同層不重複 | A `check_structure` |
+| 引用存在：source_ref、basis_refs、premise_refs、inference_refs、reason_refs、decision_ref（孤兒決策） | A `check_structure` |
+| 持股覆蓋（昨日每檔持股擇一出現、不重複）、續抱只能用在現有持股 | A `check_structure` |
+| 檔名與 team_id、trade_date 一致；run_completed_at 不早於 run_started_at | A `check_structure` |
+| 上面 ④ 的 8 項與 B-N3 的項目（含 funding_for 指向） | B `check_numbers` |
+
+`dplan_check.check_dplan()` 依序呼叫三者，重複的訊息只留一則。
 
 ---
 
@@ -164,11 +183,11 @@ check_numbers(dplan, state, prev_close) -> list[str]
 
 ## 共用範例情境（`tests/fixtures/contracts/`）
 
-以官方正例（TEAM_042，T = 2026-10-27）反推的完整情境，兩邊的測試都用這組數字：
+以官方正例（TEAM_042）反推的完整情境，兩邊的測試都用這組數字（v4.2 範例 T = 10-27、v4.3 範例 T = 10-28，數字完全相同）：
 
 | 項目 | 值 |
 | --- | --- |
-| T-1 | 2026-10-26 |
+| T-1 | 2026-10-26（沿用官方範例；真實交易日曆中 10/26 休市，範例只用來對數字，不用來測交易日） |
 | 前日淨值 | 102,000,000 |
 | 現金 | 6,475,000（6.35%） |
 | 持股 | 24 檔，其中 2330 持有 17,000 股（收盤 1,480） |
@@ -186,23 +205,33 @@ check_numbers(dplan, state, prev_close) -> list[str]
 | `orders_expected.json` | ④ | A、B | 2330 SELL 2,000、2891 BUY 108,000 |
 | `dplan_sample_full.json` | 全部 | A | 官方正例補齊其餘 21 檔 no_trade_decisions，應通過全部檢查 |
 
-官方檔案放在 `tests/fixtures/official/`：`D-Plan.schema.json`、`D-Plan_TEAM_042_2026-10-27.json`（正例）、`D-Plan_TEAM_043_2026-10-27.json`（反例）。
+官方檔案放在 `tests/fixtures/official/`：`D-Plan.schema.json`（v4.3）、`D-Plan_TEAM_042_2026-10-28.json`（正例）、`D-Plan_TEAM_043_2026-10-28.json`（反例）。
+舊的 v4.2 範例 `D-Plan_TEAM_04x_2026-10-27.json` 暫時保留（內容只有日期不同，也通過 v4.3 schema），B 的 `test_derive_orders.py` 改用 10-28 版後刪除。
 
-### 預期結果（M1 整合檢查依此判定）
+### 預期結果（M1 整合檢查依此判定；`tests/test_m1.py`，2026-10-13 實測通過）
 
 | 輸入（搭配 `portfolio_state_sample.json`） | 預期 |
 | --- | --- |
 | `dplan_sample_full.json` | `check_dplan` 回傳空清單；`project` → 現金 4.75%、25 檔、net_flow +1,630,000 |
 | 官方正例（節錄版） | 只有「持股覆蓋」錯誤：21 檔昨日持股未出現在 decisions 或 no_trade_decisions |
-| 官方反例 | 至少包含：D3 引用不存在的 I9（A）；2330 委託 3,000 股 ≠ 公式 2,000 股（B）；宣告 reduce 但淨買超 2,650,000（B）；預估現金 3.75% 不在 [8%, 15%]（B）；另有節錄造成的持股覆蓋錯誤 |
+| 官方反例 | 5 則：D3 引用不存在的 I9（A）；21 檔持股覆蓋（A，節錄造成）；D1（2330）委託 3,000 股 ≠ 公式 2,000 股（B）；宣告 reduce 但淨買超 2,650,000（B）；預估現金 3.75% 不在 [8%, 15%]（B） |
 
 ---
 
-## 待 B 確認
+## 已確認事項（B 於 2026-10-09 確認）
 
-- [ ] ② 當日無成交股票的寫法（close 沿用、量值填 0、vwap 留空）
-- [ ] ② TPEx 來源的 url（範例暫填 `tpex_mainboard_daily_close_quotes`，B2 在本機確認後更新）
-- [ ] ③ 檔名日期與 `as_of` 都用結算日（T-1）
-- [ ] ④ 0 股決策不產生委託、由 check_numbers 回報
-- [ ] ④ project 不含費用（與官方 C12 口徑一致）
-- [ ] 範例檔數字（尤其 ②③）
+- [x] ② 當日無成交股票的寫法（close 沿用、量值填 0、vwap 留空）
+- [x] ② TPEx 來源的 url：`tpex_mainboard_daily_close_quotes`（B2 已實測）
+- [x] ③ 檔名日期與 `as_of` 都用結算日（T-1）
+- [x] ④ 0 股決策不產生委託、由 check_numbers 回報
+- [x] ④ project 不含費用（與官方 C12 口徑一致）
+- [x] 範例檔數字（②③）
+
+## 已由官方確認
+
+- [x] 10/26 休市，第一份 D-Plan（10/27）的收件窗為 10/26 19:30 ～ 10/27 08:55（競賽辦法 10/05 版第六節（三）；B-N1）
+- [x] D-Plan 規格改為 v4.3（官方 10/12）：decisions、orders 上限 60；`target_weight` 分母為 DataPack `account.nav_tradable`
+
+## 待官方確認
+
+- [ ] 股數公式的計算方式：照字面用浮點數，整除時可能少 1 張（B-N2）；目前照字面公式
