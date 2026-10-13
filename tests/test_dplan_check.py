@@ -38,8 +38,6 @@ def test_schema_passes_official_and_full(full):
     assert check_schema(full) == []
     assert check_schema(_json("official/D-Plan_TEAM_042_2026-10-28.json")) == []
     assert check_schema(_json("official/D-Plan_TEAM_043_2026-10-28.json")) == []
-    # v4.2 舊範例（10-27 版）在 v4.3 schema 下也要通過；B 的測試改用 10-28 版後刪除
-    assert check_schema(_json("official/D-Plan_TEAM_042_2026-10-27.json")) == []
 
 
 def test_schema_reports_path(full):

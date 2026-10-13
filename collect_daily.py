@@ -101,14 +101,40 @@ def collect(d: date, raw: dict | None = None) -> dict:
     (out / "raw").mkdir(parents=True, exist_ok=True)
     csv_path = out / f"{d.isoformat()}.csv"
     src_path = out / f"{d.isoformat()}.sources.json"
-    raw_paths = [out / "raw" / f"{d.isoformat()}_twse.json", out / "raw" / f"{d.isoformat()}_tpex.json"]
+    dates = do.market_dates(universe, twse, tpex)
+    fresh = {"twse": dates["上市"] == d, "tpex": dates["上櫃"] == d}
+
+    # 合併：已存在的檔案中、這次沒拿到的股票（例如另一個市場先收過）保留舊列
+    new_codes = {r["code"] for r in rows}
+    if csv_path.exists():
+        with open(csv_path, encoding="utf-8-sig", newline="") as f:
+            old = [r for r in csv.DictReader(f) if r["code"] not in new_codes and r["close"]]
+        for r in old:
+            rows.append({k: (r.get(k) or None) for k in do.COLUMNS})
+        order = {u["code"]: i for i, u in enumerate(universe)}
+        rows.sort(key=lambda r: order.get(r["code"], 10**6))
+    have = {r["code"] for r in rows if r["close"] not in (None, "")}
+    missing = [u["code"] for u in universe if u["code"] not in have]
 
     _write_csv(csv_path, rows)
+    sources = [s for s in do.build_sources(d, raw["twse_fetched_at"], raw["tpex_fetched_at"]) if fresh[s["authority"]]]
+    if src_path.exists():
+        got = {s["authority"] for s in sources}
+        with open(src_path, encoding="utf-8") as f:
+            sources += [s for s in json.load(f) if s["authority"] not in got]
+    sources.sort(key=lambda s: s["authority"] != "twse")
     with open(src_path, "w", encoding="utf-8") as f:
-        json.dump(do.build_sources(d, raw["twse_fetched_at"], raw["tpex_fetched_at"]), f, ensure_ascii=False, indent=2)
-    for path, key in zip(raw_paths, ("twse", "tpex")):
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(raw[key], f, ensure_ascii=False)
+        json.dump(sources, f, ensure_ascii=False, indent=2)
+
+    raw_paths = []
+    for key, market in (("twse", "上市"), ("tpex", "上櫃")):
+        if dates[market] is None:
+            continue
+        path = out / "raw" / f"{dates[market].isoformat()}_{key}.json"   # 依資料實際日期存原始回應
+        if fresh[key] or not path.exists():
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(raw[key], f, ensure_ascii=False)
+            raw_paths.append(path)
 
     result = {"ok": not missing, "missing": missing, "n_total": len(universe),
               "files": [str(csv_path), str(src_path), *map(str, raw_paths)], "notes": notes}

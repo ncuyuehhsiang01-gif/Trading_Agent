@@ -109,6 +109,17 @@ def parse_records(records: list[dict], source: str) -> dict[str, dict]:
     return out
 
 
+def market_dates(universe: list[dict], twse: dict, tpex: dict) -> dict[str, date | None]:
+    """上市、上櫃各自的資料日期（標的池內多數股票的日期）；沒有資料為 None。"""
+    from collections import Counter
+    out = {}
+    for market, src in (("上市", twse), ("上櫃", tpex)):
+        cnt = Counter(src[u["code"]]["date"] for u in universe
+                      if u["market"] == market and u["code"] in src and src[u["code"]]["date"])
+        out[market] = cnt.most_common(1)[0][0] if cnt else None
+    return out
+
+
 def build_rows(d: date, universe: list[dict], twse: dict, tpex: dict,
                prev_close: dict[str, float] | None = None) -> tuple[list[dict], list[str], list[str]]:
     """組出 d 日 150 檔的價量列。
@@ -120,27 +131,38 @@ def build_rows(d: date, universe: list[dict], twse: dict, tpex: dict,
     prev_close = prev_close or {}
     rows, missing, notes = [], [], []
 
-    # 1. 檢查資料日期：只看標的池內的股票
-    dates = set()
-    for u in universe:
-        src = twse if u["market"] == "上市" else tpex
-        if u["code"] in src and src[u["code"]]["date"]:
-            dates.add(src[u["code"]]["date"])
-    if dates and dates != {d}:
+    # 1. 檢查資料日期：上市、上櫃各自以「多數股票的日期」判斷是否為 d 日資料。
+    #    - 某個市場整批還不是 d 日（例如 TWSE 比 TPEx 晚更新）→ 該市場的股票列為 missing，其他照收；
+    #      兩個市場都不是 d 日 → raise StaleDataError，什麼都不寫
+    #    - 個別股票日期不是 d（例如當日暫停交易）→ 視為當日無成交
+    dates = market_dates(universe, twse, tpex)
+    stale_markets = {m for m, x in dates.items() if x is not None and x != d}
+    if stale_markets and len(stale_markets) == len([x for x in dates.values() if x is not None]):
         raise StaleDataError(
-            f"API 資料日期為 {sorted(str(x) for x in dates)}，不是要收集的 {d}；"
-            "可能當天資料尚未更新，請稍後重跑。"
-        )
+            "API 資料日期為 " + "、".join(f"{m} {dates[m]}" for m in sorted(stale_markets))
+            + f"，不是要收集的 {d}；可能當天資料尚未更新，請稍後重跑。")
+    for m in sorted(stale_markets):
+        notes.append(f"{m} API 目前是 {dates[m]} 的資料，尚未更新到 {d}；{m}股票先列為缺資料，稍後重跑會補上")
+    stale = {u["code"] for u in universe
+             if u["market"] not in stale_markets
+             and (rec := (twse if u["market"] == "上市" else tpex).get(u["code"]))
+             and rec["date"] and rec["date"] != d}
 
     # 2. 逐檔組出列
     for u in universe:
         code, market = u["code"], u["market"]
+        if market in stale_markets:
+            missing.append(code)
+            continue
         rec = (twse if market == "上市" else tpex).get(code)
         if rec is None:
             missing.append(code)
             notes.append(f"{code}：{market}資料中找不到這檔股票")
             continue
         vol, val, close = rec["trade_volume"], rec["trade_value"], rec["close"]
+        if code in stale:                      # API 留著舊日期的資料，不能當成 d 日成交
+            notes.append(f"{code}：API 資料日期為 {rec['date']}，視為 {d} 當日無成交，收盤價沿用該筆資料")
+            vol = 0
         if vol > 0 and close is not None:
             vwap = round(val / vol, 4)
         else:                                  # 當日無成交

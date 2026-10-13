@@ -160,3 +160,47 @@ def test_collect_stale_raises_and_writes_nothing(workdir):
 ])
 def test_default_date(now, expected):
     assert cd.default_date(now.replace(tzinfo=do.TZ)) == expected
+
+
+def test_single_stale_record_treated_as_no_trade():
+    """個別股票的 API 日期是前一天（例如暫停交易）→ 該檔視為無成交，其他照常收集。"""
+    r = _raw()
+    r["twse"][2]["Date"] = "1151007"                      # 2317 留著 10/7 的資料
+    rows, missing, notes = do.build_rows(D, UNIVERSE, do.parse_records(r["twse"], "twse"),
+                                         do.parse_records(r["tpex"], "tpex"),
+                                         {"2891": 42.5, "8299": 2060.0, "2317": 247.0})
+    by = {x["code"]: x for x in rows}
+    assert by["2317"]["close"] == 248.5 and by["2317"]["vwap"] is None and by["2317"]["trade_volume"] == 0
+    assert by["2330"]["vwap"] is not None and missing == []
+    assert any("2317" in n and "2026-10-07" in n for n in notes)
+
+
+def test_one_market_stale_collects_the_other(workdir):
+    """上市 API 還停在前一天、上櫃已更新 → 先收上櫃，上市列為 missing；之後上市更新再跑一次會合併補齊。"""
+    r = _raw()
+    for x in r["twse"]:
+        x["Date"] = "1151007"
+    res = cd.collect(D, raw=r)
+    assert res["ok"] is False and set(res["missing"]) == {"2330", "2317", "2891"}
+    assert any("上市" in n and "尚未更新" in n for n in res["notes"])
+    assert (workdir / "official" / "raw" / "2026-10-07_twse.json").exists()     # 舊資料依實際日期存檔
+
+    res2 = cd.collect(D, raw=_raw())                                              # 上市更新後重跑
+    assert res2["ok"] is True
+    with open(workdir / "official" / "2026-10-08.csv", encoding="utf-8") as f:
+        assert len(list(csv.DictReader(f))) == 5
+
+
+def test_partial_file_kept_when_other_market_later(workdir):
+    """先收到上市、上櫃還沒更新；之後只有上櫃更新（上市換成下一天）時，已收的上市列要保留。"""
+    r = _raw()
+    for x in r["tpex"]:
+        x["Date"] = "1151007"
+    cd.collect(D, raw=r)
+    r2 = _raw()
+    for x in r2["twse"]:
+        x["Date"] = "1151009"
+    res = cd.collect(D, raw=r2)
+    assert res["ok"] is True
+    src = json.loads((workdir / "official" / "2026-10-08.sources.json").read_text(encoding="utf-8"))
+    assert [s["authority"] for s in src] == ["twse", "tpex"]
