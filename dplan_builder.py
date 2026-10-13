@@ -1,6 +1,6 @@
 """A2：D-Plan 組裝。
 
-把各層內容組成一份符合官方 schema v4.2 的 D-Plan：重新編號 ID、填 agent_metadata、決定檔名並存檔。
+把各層內容組成一份符合官方 schema v4.3 的 D-Plan：重新編號 ID、填 agent_metadata、決定檔名並存檔。
 組裝只負責「形狀」，不判斷內容是否合規；合規由 dplan_check.check_dplan() 判斷。
 """
 from __future__ import annotations

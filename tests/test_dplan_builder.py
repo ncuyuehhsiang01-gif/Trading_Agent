@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+import config
 import dplan_builder
 from dplan_builder import (build_dplan, dplan_filename, get_code_version, make_agent_metadata,
                            renumber_ids, save_dplan)
@@ -95,7 +96,7 @@ def test_build_dplan_shape():
                       plan["inferences"], plan["decisions"], plan["no_trade_decisions"], plan["orders"],
                       {"code_version": "git:abc1234"}, team_id="TEAM_042")
     assert list(out)[:4] == ["schema_version", "doc_type", "team_id", "trade_date"]
-    assert out["schema_version"] == "4.2" and out["doc_type"] == "D-Plan"
+    assert out["schema_version"] == config.SCHEMA_VERSION == "4.3" and out["doc_type"] == "D-Plan"
     assert out["trade_date"] == "2026-10-27" and out["team_id"] == "TEAM_042"
     assert [s["source_id"] for s in out["sources"]] == ["S1", "S2"]
     assert out["decisions"][2]["target_weight"] == 0, "SELL_ALL 權重一律為 0"

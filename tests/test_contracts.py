@@ -133,7 +133,7 @@ def test_orders_expected_match_official(state, prev_close):
     decisions = load_json(CONTRACTS / "decisions_sample.json")
     expected = load_json(CONTRACTS / "orders_expected.json")
     assert official_formula(decisions, state, prev_close) == expected
-    official = load_json(OFFICIAL / "D-Plan_TEAM_042_2026-10-27.json")["orders"]
+    official = load_json(OFFICIAL / "D-Plan_TEAM_042_2026-10-28.json")["orders"]
     assert expected == [{k: o[k] for k in ("ticker", "side", "shares", "decision_ref")} for o in official]
 
 
@@ -155,7 +155,7 @@ def test_full_sample_numbers(state, prev_close):
 
 def test_counter_example_numbers(state, prev_close):
     """官方反例：預估現金 3.75%、淨買超 265 萬（與官方註記一致）。"""
-    dplan = load_json(OFFICIAL / "D-Plan_TEAM_043_2026-10-27.json")
+    dplan = load_json(OFFICIAL / "D-Plan_TEAM_043_2026-10-28.json")
     _, net_flow, cash_pct = project_no_fee(state, dplan["orders"], prev_close)
     assert net_flow == pytest.approx(2_650_000)
     assert cash_pct == pytest.approx(0.0375)
@@ -164,8 +164,8 @@ def test_counter_example_numbers(state, prev_close):
 # ---------- 官方 schema ----------
 
 @pytest.mark.parametrize("path", [
-    OFFICIAL / "D-Plan_TEAM_042_2026-10-27.json",
-    OFFICIAL / "D-Plan_TEAM_043_2026-10-27.json",
+    OFFICIAL / "D-Plan_TEAM_042_2026-10-28.json",
+    OFFICIAL / "D-Plan_TEAM_043_2026-10-28.json",
     CONTRACTS / "dplan_sample_full.json",
 ])
 def test_schema_valid(validator, path):

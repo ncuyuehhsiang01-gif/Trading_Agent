@@ -2,7 +2,7 @@
 
 判定標準見 contracts.md「預期結果」：
 - 補齊版正例：完全通過
-- 官方正例（節錄版）：只有持股覆蓋錯誤
+- 官方正例（v4.3，10-28 版，節錄版）：只有持股覆蓋錯誤
 - 官方反例：孤兒決策（A）、股數不符、宣告 reduce 卻淨買超、現金不在宣告區間（B）全部抓到
 
 執行：python -m pytest tests/test_m1.py -v
@@ -48,15 +48,15 @@ def test_m1_full_sample_passes(state, prev_close):
 
 
 def test_m1_official_positive_only_coverage(state, prev_close):
-    errs = check_dplan(_json("official/D-Plan_TEAM_042_2026-10-27.json"), state, prev_close,
-                       "D-Plan_TEAM_042_2026-10-27.json")
+    errs = check_dplan(_json("official/D-Plan_TEAM_042_2026-10-28.json"), state, prev_close,
+                       "D-Plan_TEAM_042_2026-10-28.json")
     assert len(errs) == 1, errs
     assert _has(errs, "21 檔", "no_trade_decisions")
 
 
 def test_m1_official_counter_example(state, prev_close):
-    errs = check_dplan(_json("official/D-Plan_TEAM_043_2026-10-27.json"), state, prev_close,
-                       "D-Plan_TEAM_043_2026-10-27.json")
+    errs = check_dplan(_json("official/D-Plan_TEAM_043_2026-10-28.json"), state, prev_close,
+                       "D-Plan_TEAM_043_2026-10-28.json")
     assert _has(errs, "D3（2454）", "I9", "孤兒決策")               # A：結構
     assert _has(errs, "D1（2330）", "3,000", "2,000")                # B：股數與官方公式不符
     assert _has(errs, "reduce", "2,650,000")                         # B：宣告與委託矛盾

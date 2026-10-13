@@ -1,6 +1,6 @@
 {
   "_NOTE": "由官方正例補齊 no_trade_decisions 而成（C1 共用範例）：搭配 portfolio_state_sample.json 與 official_sample.csv，應通過全部結構與數字檢查。",
-  "schema_version": "4.2",
+  "schema_version": "4.3",
   "doc_type": "D-Plan",
   "team_id": "TEAM_042",
   "trade_date": "2026-10-27",

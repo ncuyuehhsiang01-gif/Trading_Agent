@@ -8,7 +8,7 @@
 """
 
 # ======================================================================
-# [共用] 官方競賽規則（來源：claude/官方_ 文件、AI_CUP_MVP_實作指南 第 1 節）
+# [共用] 官方競賽規則（來源：claude/官方_ 文件（競賽辦法 10/05 版、D-Plan v4.3）、claude/專案實作計畫.md）
 # ======================================================================
 
 TEAM_ID = "TEAM_000"          # TODO：報名後填入主辦方配發的隊伍代號（照抄，格式 ^[A-Za-z0-9_-]{1,32}$）
@@ -28,7 +28,8 @@ WEIGHT_CAP_OVERRIDES = {"2330": 0.25}   # 個別例外：台積電上限 25%
 CASH_MIN = 0.0                    # 現金不可為負
 CASH_MAX = 0.25                   # 現金須「低於」25%（等於 25% 也算違規）
 OVERWEIGHT_GRACE_DAYS = 5         # 因漲價超過上限有 5 個交易日寬限；因加碼超限當日即警告
-ACTIVE_SHARE_MIN = 0.20           # 前 10 大與任一主動型 ETF 比較，Active Share 不得低於 20%
+ACTIVE_SHARE_MIN = 0.15           # 前 15 大與各主動型 ETF 前 15 大比較，Active Share 不得低於 15%（連續 2 日低於可取消資格）
+ACTIVE_SHARE_TOP_N = 15           # 比較前幾大持股
 
 # ----- D-Plan 宣告 -----
 POSTURE_HOLD_TOLERANCE = 0.02     # posture=hold 時，|買進 − 賣出| ≤ 2% 淨值
@@ -55,17 +56,17 @@ def weight_cap(code: str) -> float:
 # [A] Agent 決策與 D-Plan 輸出（A 維護）
 # ======================================================================
 
-SCHEMA_VERSION = "4.2"
-DPLAN_SCHEMA_PATH = "tests/fixtures/official/D-Plan.schema.json"   # 官方 schema v4.2（原檔，不要修改）
+SCHEMA_VERSION = "4.3"
+DPLAN_SCHEMA_PATH = "tests/fixtures/official/D-Plan.schema.json"   # 官方 schema v4.3（原檔，不要修改）
 MODEL_PROVIDER = "google"         # agent_metadata.model_provider；換供應商時一起改（model_version 由 llm.py 回傳）
 
-# D-Plan 各層數量上限（官方 schema v4.2）
+# D-Plan 各層數量上限（官方 schema v4.3）
 MAX_SOURCES = 50
 MAX_OBSERVATIONS = 100
 MAX_INFERENCES = 60
-MAX_DECISIONS = 30
+MAX_DECISIONS = 60
 MAX_NO_TRADE_DECISIONS = 30
-MAX_ORDERS = 30
+MAX_ORDERS = 60
 
 LLM_MAX_REWRITES = 2              # 驗證不通過時，附錯誤訊息退回 LLM 重寫的次數上限
 

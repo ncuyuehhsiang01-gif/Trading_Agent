@@ -146,7 +146,7 @@ check_numbers(dplan, state, prev_close) -> list[str]
 5. posture：`increase` → net_flow > 0；`reduce` → net_flow < 0；`hold` → |net_flow| ≤ 2% nav
 6. 委託後現金比落在 `target_cash_pct_range` 內，且下限 ≤ 上限
 7. funding_for：拿掉所有標記 funding_for 的賣出後，現金比必須低於宣告下限
-8. Active Share（B6 完成後加入）
+8. Active Share：前 15 大持股對各主動型 ETF 前 15 大，不得低於 15%（`config.ACTIVE_SHARE_MIN`、`ACTIVE_SHARE_TOP_N`；B6 完成後加入）
 
 B3 另外檢查（B-N3）：action 與持股相符（BUY 只能新建倉、ADD 要加碼、TRIM 保留部位、SELL_ALL 權重為 0）、
 BUY／ADD 必須在 150 檔內、funding_for 只能標在 TRIM／SELL_ALL 且指向同日 BUY／ADD。
@@ -183,7 +183,7 @@ BUY／ADD 必須在 150 檔內、funding_for 只能標在 TRIM／SELL_ALL 且指
 
 ## 共用範例情境（`tests/fixtures/contracts/`）
 
-以官方正例（TEAM_042，T = 2026-10-27）反推的完整情境，兩邊的測試都用這組數字：
+以官方正例（TEAM_042）反推的完整情境，兩邊的測試都用這組數字（v4.2 範例 T = 10-27、v4.3 範例 T = 10-28，數字完全相同）：
 
 | 項目 | 值 |
 | --- | --- |
@@ -205,7 +205,8 @@ BUY／ADD 必須在 150 檔內、funding_for 只能標在 TRIM／SELL_ALL 且指
 | `orders_expected.json` | ④ | A、B | 2330 SELL 2,000、2891 BUY 108,000 |
 | `dplan_sample_full.json` | 全部 | A | 官方正例補齊其餘 21 檔 no_trade_decisions，應通過全部檢查 |
 
-官方檔案放在 `tests/fixtures/official/`：`D-Plan.schema.json`、`D-Plan_TEAM_042_2026-10-27.json`（正例）、`D-Plan_TEAM_043_2026-10-27.json`（反例）。
+官方檔案放在 `tests/fixtures/official/`：`D-Plan.schema.json`（v4.3）、`D-Plan_TEAM_042_2026-10-28.json`（正例）、`D-Plan_TEAM_043_2026-10-28.json`（反例）。
+舊的 v4.2 範例 `D-Plan_TEAM_04x_2026-10-27.json` 暫時保留（內容只有日期不同，也通過 v4.3 schema），B 的 `test_derive_orders.py` 改用 10-28 版後刪除。
 
 ### 預期結果（M1 整合檢查依此判定；`tests/test_m1.py`，2026-10-13 實測通過）
 
@@ -226,7 +227,11 @@ BUY／ADD 必須在 150 檔內、funding_for 只能標在 TRIM／SELL_ALL 且指
 - [x] ④ project 不含費用（與官方 C12 口徑一致）
 - [x] 範例檔數字（②③）
 
+## 已由官方確認
+
+- [x] 10/26 休市，第一份 D-Plan（10/27）的收件窗為 10/26 19:30 ～ 10/27 08:55（競賽辦法 10/05 版第六節（三）；B-N1）
+- [x] D-Plan 規格改為 v4.3（官方 10/12）：decisions、orders 上限 60；`target_weight` 分母為 DataPack `account.nav_tradable`
+
 ## 待官方確認
 
-- [ ] 10/26 休市後，第一份 D-Plan（10/27）的收件窗是否從 10/26 19:30 開始（B-N1）
 - [ ] 股數公式的計算方式：照字面用浮點數，整除時可能少 1 張（B-N2）；目前照字面公式
