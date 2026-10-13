@@ -1,7 +1,8 @@
 # 介面約定（contracts.md）
 
-版本：v1.1（2026-10-13）｜狀態：A、B 已確認（C1 於 2026-10-13 合併）
-修訂：v1.0（10/8）A 起草、B 於 10/9 確認；v1.1（10/13）修正 ① 日期範例（B-N1）、寫明 A／B 檢查分工（B-N3）、M1 預期結果改為實測結果
+版本：v1.2（2026-10-14）｜狀態：A 起草，內容為 B 已接受的提案（P-A1～P-A13），待 B 在 A3 PR 確認文字
+修訂：v1.0（10/8）A 起草、B 於 10/9 確認；v1.1（10/13）修正 ① 日期範例（B-N1）、寫明 A／B 檢查分工（B-N3）、M1 預期結果改為實測結果；
+v1.2（10/14）③ 改以 DataPack 為準並列出選填欄位（P-A12、P-A5、B4）、新增 ⑤ 提交紀錄（P-A1）、⑥ B 的流程函式（P-A2）、⑦ run_all 命令列（P-A3）、② 已接受的擴充（P-A4、P-A6、P-A7、P-A8、P-A13）、帳務範例檔、刪除 10-27 舊範例的說明（B-N7）
 來源：`claude/協作約定.md` 第 5 節。兩者不一致時以本檔為準，並同步更新協作約定。
 變更規則：須 A、B 兩人同意，且與程式、範例檔放在同一個 Pull Request（協作約定第 9.4 節）。
 
@@ -80,6 +81,18 @@ code,date,ret_5d,ret_20d,vol_20d,ma20_gap,volume_ratio
 - 來源資訊格式同上；yfinance 的 authority 為 `vendor`。
 - 之後新增特徵欄位時，往右加欄、不改既有欄位，通知對方即可（不算介面變更）。
 
+### 已接受、由 B 實作時補上格式的擴充
+
+| 提案 | 內容 | 工作 |
+| --- | --- | --- |
+| P-A13 | 官方價量往右新增 `open, high, low` | B5 |
+| P-A6 | 特徵表往右新增技術指標（ma5／20／60、ma60_slope_20d、MACD、rsi14、DMI／ADX、atr14、atr_pct、chg_1d、gap_flag、avg_trade_value_20d、high_60d）；個股歷史 9 個月、指數 2 年 | B5 |
+| P-A8 | 籌碼 `data/chips/YYYY-MM-DD.csv`（三大法人 5／20 日淨買超股數、同期成交股數、外資持股比例與 20 日前比例） | B9 |
+| P-A7 | 基本面 `data/fundamentals/YYYY-MM-DD.csv`＋`.sources.json`（硬性篩選欄位） | B10 |
+| P-A4 | 市場層 `data/market/YYYY-MM-DD.json`＋`.sources.json`（TAIEX 收盤、漲跌幅、MA20、20 日報酬與波動率、252 日百分位、NASDAQ／SOX 與台指期夜盤前一晚報酬） | B11 |
+
+**TWSE 更新比 TPEx 晚**（B-N10）：19:10 收集時上市可能仍是前一天的資料，B2 會先存上櫃、上市列為 missing，07:30 補收後合併。A 換算股數需要 T-1 收盤價時，依序使用官方價量 → DataPack `holdings[].close_price`（只有持股）→ yfinance 未還原收盤價，並在執行紀錄標明來源。
+
 ---
 
 ## ③ 帳務狀態（B 產出，A 讀取）
@@ -100,9 +113,30 @@ code,date,ret_5d,ret_20d,vol_20d,ma20_gap,volume_ratio
 | nav | float | 結算後淨值 = 現金 + Σ 股數 × 當日收盤價（股數換算用這個值） |
 | cash | float | 結算後現金 |
 | holdings | dict[str, int] | 代號 → 股數；股數為 0 的不列出 |
-| reconciled | bool | 是否已與後台庫存明細核對 |
+| reconciled | bool | 是否已與官方結算核對（以 DataPack 產出時為 true；只有自算帳務時為 false） |
 
 第一天：`as_of = 2026-10-23`、`nav = cash = 1000000000.0`、`holdings = {}`、`reconciled = true`。
+
+**以 DataPack 為準**（P-A12，B4 實作）：`nav` = `account.nav_tradable`（v4.3 規定的權重分母）、`cash` = `account.cash`、
+`holdings` = `holdings[].shares > 0`（不含應收配股）。DataPack 存成 `state/datapack_<DataPack 的 trade_date>.json`
+（例：10/27 晚上下載、trade_date 10/28 → `datapack_2026-10-28.json`）。`account` 為 null（`missing` 含 `prev_settlement`）時不產出 ③，
+`ledger` 會 raise `DataPackNotReady`。
+
+選填欄位（往後加，讀取端不可假設一定存在）：
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| source | str | `datapack` 或 `self`（自算帳務） |
+| trade_date | str | DataPack 的 trade_date（下一份 D-Plan 的 T） |
+| prev_outcome | str | 前一交易日委託結果：`none`／`unknown`／`voided`／`executed` |
+| excluded_codes | list[str] | 前一交易日被排除、未成交的代號 |
+| void_reasons | list[str] | 前一交易日整批作廢的原因 |
+| receivable_shares | dict[str, int] | 應收配股（不含在 holdings） |
+| violations、notices | int | DataPack 的合規紀錄天數 |
+| missing | list[str] | DataPack 缺少的資料源 |
+| close | dict[str, float] | DataPack 的持股收盤價 |
+| self_check | — | 自算帳務的核對結果 |
+| overweight_days | dict[str, int] | 連續超過個股上限的交易日數（P-A5），未超限歸零 |
 
 ---
 
@@ -171,13 +205,68 @@ BUY／ADD 必須在 150 檔內、funding_for 只能標在 TRIM／SELL_ALL 且指
 
 ---
 
-## ⑤ A 提供的模組（供參考，B 不需呼叫）
+## ⑤ 提交紀錄（A 產生，B 的帳務讀取；P-A1）
+
+`logs/submissions.csv`（A4 實作）：
+
+```csv
+trade_date,file,sha256,kind,generated_at,submitted_at,status
+2026-10-27,output/D-Plan_TEAM_000_2026-10-27.json,sha256:…,fallback,2026-10-26T19:31:05+08:00,,generated
+```
+
+- `kind`：產生這份 D-Plan 的決策來源（`llm`、`scoring`、`fallback`）。
+- `status`：`generated` → `submitted` → `accepted`／`warned`／`rejected`；產生時由 A 寫入，提交與結果由提交步驟或輪值人更新。
+- 帳務以 DataPack 的 `prev_day_orders` 判斷前日是否成交；⑤ 只作為本隊的提交紀錄。⑤ 上線前，`ledger` 暫讀 `output/*_<日期>.json` 的 orders。
+
+---
+
+## ⑥ B 的流程函式（A 的 run_all 呼叫；P-A2）
+
+```python
+collect_daily.collect(d: date) -> dict    # B2：收集 d 日官方價量
+ledger.settle(d: date) -> dict            # B4：d = 結算日（下一份 D-Plan 的 T-1），寫出 state/portfolio_d.json
+features.build(d: date) -> dict           # B5：d 日特徵表（尚未實作）
+```
+
+- 回傳都含 `{"ok": bool, "missing": [...], "files": [路徑], "notes": [訊息]}`；`collect` 另有 `n_total`，`settle` 另有 `state`（介面 ③）。
+- `ok = false` 表示有缺漏但已存檔，run_all 照常繼續並記錄；無法繼續的錯誤一律 raise，由 run_all 捕捉後改走保底。
+- `ledger.settle`：以 DataPack 為準並自算核對；DataPack 不存在時改用自算（`source = self`、`reconciled = false`）；
+  `DataPackNotReady` 時 run_all 稍後重試，仍不行改用前一份 ③ 並只交保底版。
+
+---
+
+## ⑦ run_all 命令列與結束代碼（A 提供，B8 排程使用；P-A3）
+
+```
+python run_all.py [--phase evening|morning] [--now YYYY-MM-DDTHH:MM] [--no-submit]
+```
+
+| 結束代碼 | 意思 |
+| --- | --- |
+| 0 | 主要決策來源（LLM 或評分引擎）的 D-Plan 通過檢查並存檔 |
+| 2 | 改交保底版 D-Plan |
+| 1 | 沒有產出 D-Plan |
+
+`--now` 用於以過去日期模擬（M2）；`--no-submit` 只產出不提交。（A4 實作）
+
+---
+
+## 附錄：A 提供的模組（供參考，B 不需呼叫）
 
 | 模組 | 函式 | 工作 |
 | --- | --- | --- |
 | `dplan_builder.py` | `renumber_ids`、`get_code_version`、`make_agent_metadata`、`dplan_filename`、`build_dplan`、`save_dplan` | A2 |
 | `dplan_check.py` | `check_schema`、`check_structure`、`check_dplan`（內部呼叫 `check_numbers`） | A2 |
-| `fallback_agent.py` | `build_fallback` | A3 |
+| `fallback_agent.py` | `build_fallback`（保底 2：第一天等權重、之後全數續抱並做合規修正） | A3 |
+
+決策來源（保底、評分引擎、LLM）都回傳同一個格式，再經過同一個出口 `derive_orders` → `build_dplan` → `check_dplan`：
+
+```python
+{"agent": "fallback", "mode": "day1" | "hold",
+ "sources": [...], "observations": [...], "market_view": {...},
+ "inferences": [...], "decisions": [...], "no_trade_decisions": [...],
+ "notes": [...]}        # 不含 orders；ID 用暫時代號，由 build_dplan 重新編號
+```
 
 ---
 
@@ -204,9 +293,13 @@ BUY／ADD 必須在 150 檔內、funding_for 只能標在 TRIM／SELL_ALL 且指
 | `decisions_sample.json` | ④ | A | 官方正例的 D1（2330 TRIM 0.23）、D2（2891 BUY 0.045） |
 | `orders_expected.json` | ④ | A、B | 2330 SELL 2,000、2891 BUY 108,000 |
 | `dplan_sample_full.json` | 全部 | A | 官方正例補齊其餘 21 檔 no_trade_decisions，應通過全部檢查 |
+| `official_T_sample.csv` | ② | B | T（10/27）的官方價量（含均價），帳務成交用 |
+| `datapack_sample.json` | ③ | B | 10/27 成交後的 DataPack（trade_date 10/28） |
+| `portfolio_state_expected.json` | ③ | B | 上一列 DataPack 的預期 ③：淨值 102,149,065、現金 4,790,065（4.69%）、25 檔（M2 判定依據） |
+| `datapack_day1.json`、`datapack_not_ready.json` | ③ | B | 第一天、結算尚未產生（規格書 3.2 的兩種 null 情形） |
 
 官方檔案放在 `tests/fixtures/official/`：`D-Plan.schema.json`（v4.3）、`D-Plan_TEAM_042_2026-10-28.json`（正例）、`D-Plan_TEAM_043_2026-10-28.json`（反例）。
-舊的 v4.2 範例 `D-Plan_TEAM_04x_2026-10-27.json` 暫時保留（內容只有日期不同，也通過 v4.3 schema），B 的 `test_derive_orders.py` 改用 10-28 版後刪除。
+v4.2 舊範例（10-27 版）已於 B4 PR 刪除（A-N10）。
 
 ### 預期結果（M1 整合檢查依此判定；`tests/test_m1.py`，2026-10-13 實測通過）
 
@@ -235,3 +328,5 @@ BUY／ADD 必須在 150 檔內、funding_for 只能標在 TRIM／SELL_ALL 且指
 ## 待官方確認
 
 - [ ] 股數公式的計算方式：照字面用浮點數，整除時可能少 1 張（B-N2）；目前照字面公式
+- [ ] 手續費、證交稅是否取整（無條件捨去到元？）、有無最低手續費（B-N9）；確認後收緊 `config.RECONCILE_CASH_TOL`
+- [ ] DataPack 能否用程式下載

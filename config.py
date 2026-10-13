@@ -73,6 +73,14 @@ LLM_MAX_REWRITES = 2              # 驗證不通過時，附錯誤訊息退回 L
 # 本隊自訂的安全緩衝（非官方規則，可調）：宣告與下單時離 0% / 25% 留點距離，
 # 因為實際以當日均價成交，現金比會和用前日收盤價試算的結果略有偏移。
 DEFAULT_CASH_RANGE = (0.02, 0.15)
+CASH_DECLARE_MAX = 0.24           # 宣告的現金區間上限不超過 24%（官方須低於 25%）
+
+# ----- A3 保底 Agent（保底 2）-----
+FALLBACK_N_DAY1 = 25              # 第一天等權重買進的檔數（20–30 之間，留緩衝）
+FALLBACK_CASH_TARGET = 0.05       # 第一天與現金修正後的目標現金比
+FALLBACK_CASH_REPAIR_ABOVE = 0.20 # 委託後預估現金高於此值時，平均加碼回到目標現金
+FALLBACK_TRIM_BUFFER = 0.005      # 減碼或加碼時與個股上限保留的距離
+FALLBACK_TRIM_AT_OVERWEIGHT_DAYS = 4   # 漲價超限連續達此天數就減碼（官方寬限 5 個交易日）
 
 # ----- 舊版相容（step2_agent.py、step3_validate.py 仍在使用；A2/A6 改寫後刪除）-----
 MIN_N, MAX_N, CAP = MIN_HOLDINGS, MAX_HOLDINGS, WEIGHT_CAP_DEFAULT
