@@ -56,6 +56,7 @@ def weight_cap(code: str) -> float:
 # ======================================================================
 
 SCHEMA_VERSION = "4.2"
+DPLAN_SCHEMA_PATH = "tests/fixtures/official/D-Plan.schema.json"   # 官方 schema v4.2（原檔，不要修改）
 MODEL_PROVIDER = "google"         # agent_metadata.model_provider；換供應商時一起改（model_version 由 llm.py 回傳）
 
 # D-Plan 各層數量上限（官方 schema v4.2）
@@ -81,3 +82,7 @@ MIN_N, MAX_N, CAP = MIN_HOLDINGS, MAX_HOLDINGS, WEIGHT_CAP_DEFAULT
 # ======================================================================
 
 HISTORY_PERIOD = "3mo"            # yfinance 抓取的歷史長度（至少要能算 20 日指標）
+
+# ----- B1 交易日曆 -----
+HOLIDAYS_PATH = "trade_holidays.csv"   # 休市日清單（進 git）；來源為 TWSE 休市日 OpenAPI，執行 python trade_calendar.py --update 更新
+TWSE_HOLIDAY_URL = "https://openapi.twse.com.tw/v1/holidaySchedule/holidaySchedule"

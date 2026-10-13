@@ -1,0 +1,14 @@
+[
+  {
+    "ticker": "2330",
+    "side": "SELL",
+    "shares": 2000,
+    "decision_ref": "D1"
+  },
+  {
+    "ticker": "2891",
+    "side": "BUY",
+    "shares": 108000,
+    "decision_ref": "D2"
+  }
+]
