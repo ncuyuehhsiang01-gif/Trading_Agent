@@ -9,7 +9,7 @@ from google.genai import types
 
 load_dotenv()
 
-MODEL = os.getenv("LLM_MODEL", "gemini-3.5-flash")
+MODEL = os.getenv("LLM_MODEL", "gemini-3.6-flash")
 
 _client = None   # 第一次呼叫時才建立（key 缺少時不會讓整個程式在 import 階段就崩潰）
 
