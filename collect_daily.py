@@ -1,0 +1,139 @@
+"""B2：每日收集官方價量（介面 ② 的生產端；P-A2 的 collect 函式）。
+
+用法：
+    python collect_daily.py                 收集最近一個「已收盤」交易日
+    python collect_daily.py --date 2026-10-08
+
+產出（d = 資料所屬交易日）：
+    data/official/d.csv            介面 ② 官方價量（150 檔）
+    data/official/d.sources.json   介面 ② 來源資訊
+    data/official/raw/d_twse.json、d_tpex.json   原始回應（抽檢與審查的證據）
+    logs/collect_history.csv       每次執行紀錄
+結束代碼：0 = 150 檔齊全；2 = 有缺資料（已存檔）；1 = 失敗（沒有存檔）
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import sys
+from datetime import date, datetime, time
+from pathlib import Path
+
+import config
+import data_official as do
+from trade_calendar import is_trade_date, now_taipei, prev_trade_date
+
+ROOT = Path(__file__).resolve().parent
+
+
+def _p(rel: str) -> Path:
+    p = Path(rel)
+    return p if p.is_absolute() else ROOT / p
+
+
+def default_date(now: datetime | None = None) -> date:
+    """最近一個已收盤、資料應已公布的交易日。
+
+    今天是交易日且已過 config.OFFICIAL_READY_TIME → 今天；否則 → 前一個交易日。
+    """
+    now = now or now_taipei()
+    h, m = config.OFFICIAL_READY_TIME.split(":")
+    today = now.date()
+    if is_trade_date(today) and now.time() >= time(int(h), int(m)):
+        return today
+    return prev_trade_date(today)
+
+
+def load_universe() -> list[dict]:
+    with open(_p(config.UNIVERSE_PATH), encoding="utf-8-sig", newline="") as f:
+        return [{"code": r["code"].strip(), "market": r["market"].strip()} for r in csv.DictReader(f)]
+
+
+def load_close(d: date) -> dict[str, float]:
+    """讀某一天官方價量檔的收盤價；檔案不存在回傳空字典。"""
+    p = _p(config.OFFICIAL_DIR) / f"{d.isoformat()}.csv"
+    if not p.exists():
+        return {}
+    with open(p, encoding="utf-8-sig", newline="") as f:
+        return {r["code"]: float(r["close"]) for r in csv.DictReader(f) if r["close"]}
+
+
+def _write_csv(path: Path, rows: list[dict]) -> None:
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=do.COLUMNS)
+        w.writeheader()
+        for r in rows:
+            w.writerow({k: ("" if r[k] is None else r[k]) for k in do.COLUMNS})
+
+
+def _log(d: date, result: dict, error: str = "") -> None:
+    p = _p(config.COLLECT_LOG_PATH)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    new = not p.exists()
+    with open(p, "a", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        if new:
+            w.writerow(["run_at", "date", "ok", "n_missing", "missing", "error"])
+        w.writerow([now_taipei().strftime("%Y-%m-%dT%H:%M:%S"), d.isoformat(),
+                    result.get("ok", False), len(result.get("missing", [])),
+                    " ".join(result.get("missing", [])), error])
+
+
+def collect(d: date, raw: dict | None = None) -> dict:
+    """收集 d 日官方價量並存檔（P-A2）。
+
+    回傳 {"ok": bool, "missing": [代號], "files": [路徑], "notes": [訊息]}；
+    ok = 150 檔都有收盤價。抓取失敗或資料日期不對時 raise，由呼叫端（run_all）改走保底。
+    raw：測試時可直接傳入 fetch_all() 格式的資料，跳過網路。
+    """
+    try:
+        raw = raw or do.fetch_all()
+        universe = load_universe()
+        twse = do.parse_records(raw["twse"], "twse")
+        tpex = do.parse_records(raw["tpex"], "tpex")
+        rows, missing, notes = do.build_rows(d, universe, twse, tpex, load_close(prev_trade_date(d)))
+    except Exception as e:
+        _log(d, {}, str(e))
+        raise
+
+    out = _p(config.OFFICIAL_DIR)
+    (out / "raw").mkdir(parents=True, exist_ok=True)
+    csv_path = out / f"{d.isoformat()}.csv"
+    src_path = out / f"{d.isoformat()}.sources.json"
+    raw_paths = [out / "raw" / f"{d.isoformat()}_twse.json", out / "raw" / f"{d.isoformat()}_tpex.json"]
+
+    _write_csv(csv_path, rows)
+    with open(src_path, "w", encoding="utf-8") as f:
+        json.dump(do.build_sources(d, raw["twse_fetched_at"], raw["tpex_fetched_at"]), f, ensure_ascii=False, indent=2)
+    for path, key in zip(raw_paths, ("twse", "tpex")):
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(raw[key], f, ensure_ascii=False)
+
+    result = {"ok": not missing, "missing": missing, "n_total": len(universe),
+              "files": [str(csv_path), str(src_path), *map(str, raw_paths)], "notes": notes}
+    _log(d, result)
+    return result
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="每日收集官方價量（B2）")
+    ap.add_argument("--date", help="資料所屬交易日 YYYY-MM-DD；預設為最近一個已收盤交易日")
+    args = ap.parse_args(argv)
+    d = date.fromisoformat(args.date) if args.date else default_date()
+
+    print(f"收集 {d} 的官方價量 …")
+    try:
+        res = collect(d)
+    except Exception as e:
+        print(f"失敗：{e}")
+        return 1
+    n = res["n_total"] - len(res["missing"])
+    print(f"完成：{n}/{res['n_total']} 檔有收盤價；檔案 → {res['files'][0]}")
+    for msg in res["notes"]:
+        print("  -", msg)
+    return 0 if res["ok"] else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
