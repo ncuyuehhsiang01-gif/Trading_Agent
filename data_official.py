@@ -21,7 +21,7 @@ from datetime import date, datetime
 import config
 from trade_calendar import TZ, now_taipei
 
-COLUMNS = ["code", "market", "close", "trade_volume", "trade_value", "vwap"]
+COLUMNS = ["code", "market", "close", "trade_volume", "trade_value", "vwap", "open", "high", "low"]   # open／high／low：P-A13（往右加欄）
 
 
 class StaleDataError(RuntimeError):
@@ -84,9 +84,11 @@ def to_number(v) -> float | None:
 # 兩個交易所的欄位名稱對照到我們的格式
 _FIELDS = {
     "twse": {"code": "Code", "date": "Date", "close": "ClosingPrice",
-             "volume": "TradeVolume", "value": "TradeValue"},
+             "volume": "TradeVolume", "value": "TradeValue",
+             "open": "OpeningPrice", "high": "HighestPrice", "low": "LowestPrice"},
     "tpex": {"code": "SecuritiesCompanyCode", "date": "Date", "close": "Close",
-             "volume": "TradingShares", "value": "TransactionAmount"},
+             "volume": "TradingShares", "value": "TransactionAmount",
+             "open": "Open", "high": "High", "low": "Low"},
 }
 
 
@@ -105,6 +107,9 @@ def parse_records(records: list[dict], source: str) -> dict[str, dict]:
             "close": to_number(r.get(f["close"])),
             "trade_volume": int(vol),
             "trade_value": int(val),
+            "open": to_number(r.get(f["open"])),
+            "high": to_number(r.get(f["high"])),
+            "low": to_number(r.get(f["low"])),
         }
     return out
 
@@ -174,8 +179,10 @@ def build_rows(d: date, universe: list[dict], twse: dict, tpex: dict,
             if close is None:
                 missing.append(code)
                 notes.append(f"{code}：無成交且沒有前一日收盤價")
+        ohlc = ({k: rec.get(k) for k in ("open", "high", "low")} if vwap is not None
+                else {"open": None, "high": None, "low": None})
         rows.append({"code": code, "market": market, "close": close,
-                     "trade_volume": vol, "trade_value": val, "vwap": vwap})
+                     "trade_volume": vol, "trade_value": val, "vwap": vwap, **ohlc})
     return rows, missing, notes
 
 

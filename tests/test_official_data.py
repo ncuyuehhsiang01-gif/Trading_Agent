@@ -46,7 +46,8 @@ def test_parse_records_both_markets():
     r = _raw()
     twse = do.parse_records(r["twse"], "twse")
     tpex = do.parse_records(r["tpex"], "tpex")
-    assert twse["2330"] == {"date": D, "close": 1480.0, "trade_volume": 25000000, "trade_value": 37012500000}
+    assert twse["2330"] == {"date": D, "close": 1480.0, "trade_volume": 25000000, "trade_value": 37012500000,
+                            "open": 1475.0, "high": 1490.0, "low": 1470.0}
     assert tpex["6488"]["close"] == 1130.0 and tpex["6488"]["trade_volume"] == 4000000
     assert tpex["8299"]["close"] is None          # " ---" = 無成交
 
@@ -71,7 +72,8 @@ def test_no_trade_carries_prev_close():
     rows, missing, notes = _rows({"2891": 42.5, "8299": 2060.0})
     by = {x["code"]: x for x in rows}
     assert by["2891"] == {"code": "2891", "market": "上市", "close": 42.5,
-                          "trade_volume": 0, "trade_value": 0, "vwap": None}
+                          "trade_volume": 0, "trade_value": 0, "vwap": None,
+                          "open": None, "high": None, "low": None}
     assert by["8299"]["close"] == 2060.0 and by["8299"]["vwap"] is None
     assert any("2891" in n and "無成交" in n for n in notes)
 
@@ -127,7 +129,8 @@ def test_collect_writes_files_matching_contract(workdir):
     csv_path = workdir / "official" / "2026-10-08.csv"
     header = csv_path.read_text(encoding="utf-8").splitlines()[0]
     sample_header = (FIX / "contracts" / "official_sample.csv").read_text(encoding="utf-8-sig").splitlines()[0]
-    assert header == sample_header                            # 欄位與 contracts 範例檔相同
+    assert header.startswith(sample_header)                   # contracts 範例檔的欄位在前、順序相同
+    assert header.endswith(",open,high,low")                  # P-A13 往右加欄
 
     with open(csv_path, encoding="utf-8") as f:
         rows = {r["code"]: r for r in csv.DictReader(f)}
@@ -204,3 +207,12 @@ def test_partial_file_kept_when_other_market_later(workdir):
     assert res["ok"] is True
     src = json.loads((workdir / "official" / "2026-10-08.sources.json").read_text(encoding="utf-8"))
     assert [s["authority"] for s in src] == ["twse", "tpex"]
+
+
+def test_ohlc_columns():
+    """P-A13：官方價量往右新增 open、high、low（有成交才填）。"""
+    rows, _, _ = _rows({"2891": 42.5, "8299": 2060.0})
+    by = {x["code"]: x for x in rows}
+    assert (by["2330"]["open"], by["2330"]["high"], by["2330"]["low"]) == (1475.0, 1490.0, 1470.0)
+    assert (by["6488"]["open"], by["6488"]["high"], by["6488"]["low"]) == (1120.0, 1135.0, 1118.0)
+    assert by["2891"]["high"] is None

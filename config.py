@@ -82,7 +82,7 @@ MIN_N, MAX_N, CAP = MIN_HOLDINGS, MAX_HOLDINGS, WEIGHT_CAP_DEFAULT
 # [B] 資料、特徵、股數換算與帳務（B 維護）
 # ======================================================================
 
-HISTORY_PERIOD = "3mo"            # yfinance 抓取的歷史長度（至少要能算 20 日指標）
+HISTORY_PERIOD = "3mo"            # 舊版 step1_fetch.py 使用（B5 後改用 FEATURE_HISTORY_*；step1 刪除時一併刪除）
 
 # ----- B1 交易日曆 -----
 HOLIDAYS_PATH = "trade_holidays.csv"   # 休市日清單（進 git）；來源為 TWSE 休市日 OpenAPI，執行 python trade_calendar.py --update 更新
@@ -101,3 +101,8 @@ COLLECT_LOG_PATH = "logs/collect_history.csv"   # 每次收集的執行紀錄
 # ----- B4 帳務 -----
 DATAPACK_PATTERN = "state/datapack_{trade_date}.json"   # DataPack 存檔位置；日期 = DataPack 的 trade_date（要繳交的那一天）
 RECONCILE_CASH_TOL = 1000.0       # TODO：自算與 DataPack 的現金／淨值容差（元）；官方費用取整方式確認後收緊
+
+# ----- B5 特徵表 -----
+FEATURE_HISTORY_MONTHS = 9        # 個股歷史長度（月）；MA60 斜率需要約 80 個交易日（P-A6）
+FEATURE_HISTORY_PERIOD = "9mo"    # 同上，給 yfinance period 參數用
+FEATURES_LOG_PATH = "logs/features_history.csv"   # 每次計算的執行紀錄
