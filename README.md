@@ -4,7 +4,7 @@ AI CUP 2026 玉山人工智慧公開挑戰賽「Agent 基金經理人」參賽�
 
 每個交易日由 AI Agent 讀取官方價量、特徵與目前持股，產出一份 **D-Plan**（官方 schema v4.3 的決策報告與交易書）：資料來源 → 事實 → 市場判斷 → 個股推論 → 決策 → 委託。股數換算、規則檢查與帳務都由程式計算，LLM 只負責判斷。
 
-> **目前狀態（2026-10-14）：開賽前開發中。** 驗證器（M1）、帳務（DataPack 版）、保底 Agent 已完成；新版一鍵流程（M2）開發中。`run_all.py` 仍是 MVP 舊流程，產出的不是 D-Plan。
+> **目前狀態（2026-10-16）：開賽前開發中。** 驗證器（M1）、帳務（DataPack 版）、保底 Agent、特徵表、每日一鍵流程（M2）已完成：`python run_all.py` 會產出保底版 D-Plan。LLM 決策（A6）與評分引擎（A8、A9）開發中。
 
 ---
 
@@ -38,9 +38,9 @@ AI CUP 2026 玉山人工智慧公開挑戰賽「Agent 基金經理人」參賽�
 | A2 D-Plan 組裝與結構檢查 | A | `dplan_builder.py`、`dplan_check.py` | ✅ 10/13 |
 | **M1 驗證器** | A + B | `tests/test_m1.py` | ✅ 10/13 |
 | B4 帳務（DataPack 版） | B | `ledger.py` | ✅ 10/14 |
-| A3 規則型保底 Agent | A | `fallback_agent.py` | ✅ 10/14 |
-| A4 一鍵流程改寫 | A | `run_all.py` | 🔲（M2） |
-| B5 特徵表 150 檔 | B | `features.py`（原 `step1_fetch.py`） | 🔲 |
+| A3 規則型保底 Agent | A | `fallback_agent.py` | ✅ 10/16 |
+| B5 特徵表 150 檔 | B | `features.py`（原 `step1_fetch.py`） | ✅ 10/16 |
+| A4 每日一鍵流程 | A | `run_all.py` | ✅ 10/16（**M2**） |
 | A5 候選股與事實層 | A | `observations.py` | 🔲 |
 | A6 LLM 證據鏈與退回重寫 | A | `agent_llm.py`（原 `step2_agent.py`）、`llm.py` | 🔲（M3） |
 | B6 Active Share | B | `active_share.py` | 🔲（M3） |
@@ -134,10 +134,11 @@ Trading_Agent/
 ├── dplan_builder.py        # A2 D-Plan 組裝、重新編號、agent_metadata、存檔
 ├── dplan_check.py          # A2 schema 與結構檢查、完整檢查
 ├── ledger.py               # B4 帳務：DataPack → 帳務狀態、自算核對、超限天數
+├── features.py             # B5 特徵表（yfinance 日線 → 技術指標）
 ├── fallback_agent.py       # A3 保底 Agent（第一天等權重、之後全數續抱並做合規修正）
+├── run_all.py              # A4 每日一鍵執行（決策來源清單、提交紀錄、清晨重算）
 ├── llm.py                  # LLM 呼叫（Gemini）
 │
-├── run_all.py              # ⚠ MVP 舊流程（A4 改寫）
 ├── step1_fetch.py          # ⚠ MVP 舊流程：yfinance 特徵（B5 改為 features.py）
 ├── step2_agent.py          # ⚠ MVP 舊流程：LLM 給權重（A6 改為 agent_llm.py）
 ├── step3_validate.py       # ⚠ MVP 舊流程：權重驗證（由 dplan_check、derive_orders 取代）
@@ -223,9 +224,27 @@ cd <專案路徑>\Trading_Agent
 | `python collect_daily.py` | 收集最近一個已收盤交易日的官方價量 |
 | `python collect_daily.py --date 2026-10-08` | 收集指定日期（TWSE／TPEx 只提供最新一天，過去日期抓不到） |
 | `python ledger.py --date 2026-10-27 [--datapack 路徑]` | 結算指定日期的帳務，寫出 `state/portfolio_2026-10-27.json` |
-| `python run_all.py` | ⚠ MVP 舊流程（yfinance → LLM 權重 → CSV），A4 改寫前僅供參考 |
+| `python run_all.py` | **每日一鍵執行**：產出下一個交易日 T 的 D-Plan（晚上主跑；`--phase morning` 清晨用官方價重算） |
+| `python run_all.py --now 2026-10-26T19:40 --offline` | 以指定時間模擬、不連網（只用已存在的資料檔） |
 
 `collect_daily.py` 的結束代碼：0 = 150 檔齊全；2 = 有缺資料（已存檔）；1 = 失敗（沒有存檔）。
+
+`run_all.py` 的流程與結束代碼（`contracts.md` ⑦）：
+
+1. 算出 T、T-1 → 收集 T-1 官方價量 → 結算 T-1 帳務（DataPack 未就緒會重試，仍不行改用自算帳務）→ T-1 特徵表
+2. T-1 收盤價逐檔依序取：官方價量 → DataPack 持股收盤價 → yfinance 未還原收盤價
+3. 決策來源依 `config.DECISION_SOURCES` 依序嘗試（目前 `llm` → `fallback`；`llm` 在 A6 完成前會略過），
+   每個來源都走 `derive_orders` → `build_dplan` → `check_dplan`；LLM 不通過時附錯誤訊息退回重寫，最多 2 次
+4. 存檔 `output/D-Plan_<team>_<T>.json`，寫 `logs/submissions.csv` 與 `logs/run_history.csv`
+
+| 結束代碼 | 意思 |
+| --- | --- |
+| 0 | 主要決策來源（LLM 或評分引擎）的 D-Plan 通過檢查並存檔 |
+| 2 | 改交保底版 D-Plan |
+| 1 | 沒有產出 D-Plan（看 `logs/run_history.csv` 的 notes） |
+
+清晨重算：用新的官方收盤價重新換算昨晚 D-Plan 的股數，相同就保留原檔；不同就同檔名重新產出，**需要重新上傳**。
+提交步驟尚未自動化（待官方確認提交方式），由輪值人在收件時間內上傳。
 
 ### 主要輸出
 
@@ -236,7 +255,9 @@ cd <專案路徑>\Trading_Agent
 | `logs/collect_history.csv` | 每次收集的紀錄 |
 | `state/datapack_YYYY-MM-DD.json` | 官方 DataPack（輪值人 19:00 後下載；檔名日期 = DataPack 的 trade_date） |
 | `state/portfolio_YYYY-MM-DD.json` | 結算後的帳務狀態（`contracts.md` ③；檔名日期 = 結算日） |
-| `output/D-Plan_<team>_YYYY-MM-DD.json` | D-Plan（A4 完成後產出） |
+| `output/D-Plan_<team>_YYYY-MM-DD.json` | D-Plan（同日重跑覆蓋同檔名） |
+| `logs/submissions.csv` | 提交紀錄（`contracts.md` ⑤）：每次產出一列，含 sha256 與決策來源 |
+| `logs/run_history.csv` | 每次 `run_all` 的步驟結果、價格來源、決策來源嘗試紀錄與結束代碼 |
 
 用程式讀取含股票代號的 CSV 時，一律加上 `dtype={"code": str}` 與 `encoding="utf-8-sig"`。
 
@@ -283,6 +304,7 @@ pytest tests/test_m1.py -v      # 只跑 M1 驗證器整合檢查
 | `test_dplan_check.py` | schema、ID 連號、引用存在、持股覆蓋、檔名 |
 | `test_ledger.py` | DataPack → 帳務狀態、自算帳務與核對、超限天數、連續 3 天記帳 |
 | `test_fallback_agent.py` | 保底 Agent：第一天等權重、續抱、超限減碼、檔數不足補買、現金過高加碼，全部通過完整檢查 |
+| `test_run_all.py` | **M2**：第一天與第二天端到端；決策來源清單與退回重寫；DataPack 未就緒、帳務失敗；收盤價來源順序；清晨重算 |
 | `test_m1.py` | **M1**：補齊版正例 0 則錯誤；官方正例只剩持股覆蓋；官方反例抓到孤兒決策、股數不符、宣告矛盾、現金不在區間 |
 | `test_release_ready.py` | 上線前檢查（平常略過，見第 11 節） |
 
@@ -347,6 +369,8 @@ $env:RELEASE_CHECK = "1"; pytest tests/test_release_ready.py -v; Remove-Item Env
 | ETF 主題與因子 | A5 篩選、A6 prompt | 暫用「動能 + 低波動」 | 策略組 10/16 定案 | A |
 | LLM 模型版本 | `.env` 的 `LLM_MODEL`、`llm.py` | `gemini-3.6-flash`（免費方案） | 開賽前確認固定版本名稱與是否付費 | A |
 | 股數公式算法 | `derive_orders.target_shares` | 照官方字面公式（浮點數） | 官方回覆後（B-N2） | B |
+| DataPack 來源網址 | `config.DATAPACK_SOURCE_URL` | `https://www.aicup.tw/`（暫填） | DataPack 當價格來源時寫進 sources；確認參賽者後台網址後替換 | A |
+| 提交步驟 | `run_all.py` | 只產出，輪值人手動上傳 | 官方確認提交方式後（README 第 12 節） | A |
 | 範例情境日期 | `tests/fixtures/contracts/` | T-1 = 10/26（實際休市） | 不用改，只用來對數字 | — |
 
 新增暫時值時，請在程式中標註 `TODO` 並加進這張表；`test_release_ready.py` 有對應檢查的也一併加上。

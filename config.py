@@ -82,6 +82,19 @@ FALLBACK_CASH_REPAIR_ABOVE = 0.20 # 委託後預估現金高於此值時，平�
 FALLBACK_TRIM_BUFFER = 0.005      # 減碼或加碼時與個股上限保留的距離
 FALLBACK_TRIM_AT_OVERWEIGHT_DAYS = 4   # 漲價超限連續達此天數就減碼（官方寬限 5 個交易日）
 
+# ----- A4 每日流程（run_all.py）-----
+DECISION_SOURCES = ("llm", "fallback")      # 決策來源嘗試順序；評分引擎（A8／A9）上線後改為 ("llm", "scoring", "fallback")
+FALLBACK_MODEL_PROVIDER = "other"           # 保底版未使用 LLM，照實自報（10/16 決定；官方抽查會用自報模型重跑）
+FALLBACK_MODEL_VERSION = "rule-based-fallback"
+FIRST_TRADE_DATE = "2026-10-27"             # 初賽第一個交易日；T 不晚於此日且完全沒有帳務時，以全現金起始
+SETTLE_RETRIES = 2                          # ledger.settle 遇到 DataPackNotReady 時的重試次數
+SETTLE_RETRY_WAIT_SEC = 120                 # 每次重試前等待的秒數
+MORNING_BEFORE = "12:00"                    # 沒有指定 --phase 時，此時間以前視為清晨（morning）
+RUN_HISTORY_PATH = "logs/run_history.csv"   # 每次執行的紀錄
+SUBMISSIONS_PATH = "logs/submissions.csv"   # 介面 ⑤ 提交紀錄
+DATAPACK_SOURCE_URL = "https://www.aicup.tw/"   # TODO：DataPack 當價格來源時的 url；確認參賽者後台網址後替換
+YFINANCE_SOURCE_URL = "https://finance.yahoo.com/"   # yfinance 當價格來源時的 url（authority = vendor）
+
 # ----- 舊版相容（step2_agent.py、step3_validate.py 仍在使用；A2/A6 改寫後刪除）-----
 MIN_N, MAX_N, CAP = MIN_HOLDINGS, MAX_HOLDINGS, WEIGHT_CAP_DEFAULT
 

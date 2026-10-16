@@ -146,16 +146,18 @@ def make_agent_metadata(model_version: str,
                         run_completed_at: datetime | None = None,
                         input_tokens: int | None = None,
                         output_tokens: int | None = None,
-                        tool_use_count: int | None = None) -> dict:
+                        tool_use_count: int | None = None,
+                        model_provider: str | None = None) -> dict:
     """產生 agent_metadata。
 
-    - model_provider 取 config.MODEL_PROVIDER；code_version 取 get_code_version()
+    - model_provider 預設取 config.MODEL_PROVIDER（保底版傳 config.FALLBACK_MODEL_PROVIDER）；
+      code_version 取 get_code_version()
     - 時間一律轉成台北時間，格式 `2026-10-27T07:52:36+08:00`
     - run_completed_at 為 None 時用現在時間
     - token 與工具次數為 None 時省略該欄位
     """
     meta = {
-        "model_provider": config.MODEL_PROVIDER,
+        "model_provider": model_provider or config.MODEL_PROVIDER,
         "model_version": model_version,
         "run_started_at": _ts(run_started_at),
         "run_completed_at": _ts(run_completed_at or datetime.now(_TZ)),
