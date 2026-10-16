@@ -95,6 +95,12 @@ SUBMISSIONS_PATH = "logs/submissions.csv"   # 介面 ⑤ 提交紀錄
 DATAPACK_SOURCE_URL = "https://www.aicup.tw/"   # TODO：DataPack 當價格來源時的 url；確認參賽者後台網址後替換
 YFINANCE_SOURCE_URL = "https://finance.yahoo.com/"   # yfinance 當價格來源時的 url（authority = vendor）
 
+# ----- A5 事實層（observations.py）-----
+OBS_RESERVED = 10                 # observations 留給市場層等其他事實的名額（個股事實最多 MAX_OBSERVATIONS − 2 − 此值）
+OBS_DEFAULT_CANDIDATES = 40       # 評分引擎上線前，預設放入事實層的非持股候選股數（依標的池順序）
+OBS_FEATURE_KEYS = None           # 寫進個股 values 的特徵欄位；None = 特徵表的全部欄位
+OBS_STATEMENT_KEYS = ("ret_5d", "ret_20d", "vol_20d", "rsi14", "atr_pct", "avg_trade_value_20d")   # 寫進 statement 的指標
+
 # ----- 舊版相容（step2_agent.py、step3_validate.py 仍在使用；A2/A6 改寫後刪除）-----
 MIN_N, MAX_N, CAP = MIN_HOLDINGS, MAX_HOLDINGS, WEIGHT_CAP_DEFAULT
 
