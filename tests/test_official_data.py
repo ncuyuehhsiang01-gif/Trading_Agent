@@ -216,3 +216,38 @@ def test_ohlc_columns():
     assert (by["2330"]["open"], by["2330"]["high"], by["2330"]["low"]) == (1475.0, 1490.0, 1470.0)
     assert (by["6488"]["open"], by["6488"]["high"], by["6488"]["low"]) == (1120.0, 1135.0, 1118.0)
     assert by["2891"]["high"] is None
+
+
+
+# ---------- TWSE MI_INDEX（可指定日期、可回補）----------
+
+MI_FIELDS = ["證券代號", "證券名稱", "成交股數", "成交筆數", "成交金額", "開盤價", "最高價", "最低價", "收盤價",
+             "漲跌(+/-)", "漲跌價差", "最後揭示買價", "最後揭示買量", "最後揭示賣價", "最後揭示賣量", "本益比"]
+
+
+def _mi_index():
+    return {"tables": [
+        {"title": "價格指數", "fields": ["指數", "收盤指數", "漲跌(+/-)", "漲跌點數", "漲跌百分比(%)", "特殊處理註記"],
+         "data": [["發行量加權股價指數", "23,412.50", "-", "146.20", "-0.62", ""]]},
+        {"title": "每日收盤行情", "fields": MI_FIELDS, "data": [
+            ["2330", "台積電", "25,000,000", "1", "37,012,500,000", "1,475.00", "1,490.00", "1,470.00", "1,480.00", "+", "5", "", "", "", "", ""],
+            ["2891", "中信金", "0", "0", "0", "--", "--", "--", "--", " ", "0", "", "", "", "", ""]]}]}
+
+
+def test_parse_mi_index_matches_stock_day_all_shape():
+    recs = do.parse_mi_index(_mi_index(), D)
+    twse = do.parse_records(recs, "twse")
+    assert twse["2330"] == {"date": D, "close": 1480.0, "trade_volume": 25000000, "trade_value": 37012500000,
+                            "open": 1475.0, "high": 1490.0, "low": 1470.0}
+    assert twse["2891"]["close"] is None
+
+
+def test_parse_mi_index_no_data_raises():
+    with pytest.raises(do.StaleDataError):
+        do.parse_mi_index({"stat": "很抱歉，沒有符合條件的資料!"}, D)
+
+
+def test_incomplete_dates(workdir):
+    """10/7 檔案只有 2 檔（不完整）、10/8 不存在 → 都要回補。"""
+    days = cd.incomplete_dates(D, 2)
+    assert days == [date(2026, 10, 7), D]

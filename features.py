@@ -22,6 +22,11 @@
     gap_flag              跳空：今日最低 > 昨日最高 = 1（向上跳空）、今日最高 < 昨日最低 = −1、其他 0
     avg_trade_value_20d   近 20 日平均成交金額（元）≈ Σ(close × volume) / 20
     high_60d              近 60 日最高價（元）
+  P-A14 新增（策略 v3 的篩選與風險分數）
+    mdd_20d               近 20 日最大回撤 = min(close / 20 日內累計最高 close) − 1（≤ 0）
+    beta_60d              近 60 日日報酬對 TAIEX（^TWII）的 beta = cov / var
+    below_ma60_days       到計算日為止，連續收盤 < MA60 的天數（今天在 MA60 之上 = 0）
+    trade_days_20d        近 20 個大盤交易日中，該股有成交（量 > 0）的天數（0–20）
   EMA 用 pandas ewm(span=n, adjust=False)；Wilder 平滑用 ewm(alpha=1/n, adjust=False)。
   價格為 yfinance 還原權值價，只用於指標；委託與帳務一律用官方價量（介面 ②）。
 
@@ -50,16 +55,20 @@ NEW_COLUMNS = ["ma5", "ma20", "ma60", "ma60_slope_20d",
                "macd_dif", "macd_dea", "macd_hist", "macd_hist_5d_ago",
                "rsi14", "plus_di", "minus_di", "adx14", "atr14", "atr_pct",
                "chg_1d", "gap_flag", "avg_trade_value_20d", "high_60d"]
-COLUMNS = BASE_COLUMNS + NEW_COLUMNS
+V3_COLUMNS = ["mdd_20d", "beta_60d", "below_ma60_days", "trade_days_20d"]   # P-A14（策略 v3，往右加欄）
+COLUMNS = BASE_COLUMNS + NEW_COLUMNS + V3_COLUMNS
+MARKET_CODE = "TAIEX"     # bars 裡大盤的鍵（beta、成交連續性用）
+MARKET_TICKER = "^TWII"
 # 每個欄位至少需要幾根 K 棒（含今天）
 MIN_BARS = {"ret_5d": 6, "ret_20d": 21, "vol_20d": 21, "ma20_gap": 20, "volume_ratio": 20,
             "ma5": 5, "ma20": 20, "ma60": 60, "ma60_slope_20d": 80,
             "macd_dif": 35, "macd_dea": 35, "macd_hist": 35, "macd_hist_5d_ago": 40,
             "rsi14": 30, "plus_di": 30, "minus_di": 30, "adx14": 45, "atr14": 30, "atr_pct": 30,
-            "chg_1d": 2, "gap_flag": 2, "avg_trade_value_20d": 20, "high_60d": 60}
+            "chg_1d": 2, "gap_flag": 2, "avg_trade_value_20d": 20, "high_60d": 60,
+            "mdd_20d": 20, "beta_60d": 61, "below_ma60_days": 60, "trade_days_20d": 1}
 ROUND = {"ma5": 2, "ma20": 2, "ma60": 2, "atr14": 4, "macd_dif": 4, "macd_dea": 4, "macd_hist": 4,
          "macd_hist_5d_ago": 4, "rsi14": 2, "plus_di": 2, "minus_di": 2, "adx14": 2,
-         "avg_trade_value_20d": 0, "high_60d": 2, "gap_flag": 0}
+         "avg_trade_value_20d": 0, "high_60d": 2, "gap_flag": 0, "below_ma60_days": 0, "trade_days_20d": 0}
 
 
 class StaleDataError(RuntimeError):
@@ -83,7 +92,7 @@ def _wilder(s: pd.Series, n: int) -> pd.Series:
     return s.ewm(alpha=1 / n, adjust=False).mean()
 
 
-def indicators(df: pd.DataFrame) -> dict:
+def indicators(df: pd.DataFrame, market: pd.Series | None = None) -> dict:
     """df：單檔日線，欄位 Open, High, Low, Close, Volume，依日期排序、最後一列為計算日。
 
     回傳 {欄位: 值或 None}。歷史長度不足 MIN_BARS 的欄位為 None。
@@ -139,17 +148,38 @@ def indicators(df: pd.DataFrame) -> dict:
     out["avg_trade_value_20d"] = (c * v).iloc[-20:].mean() if n >= 20 else None
     out["high_60d"] = h.iloc[-60:].max() if n >= 60 else None
 
+    w = c.iloc[-20:]
+    out["mdd_20d"] = (w / w.cummax() - 1).min() if n >= 20 else None
+    out["below_ma60_days"] = None
+    if n >= 60:
+        below = (c < ma60).iloc[::-1]
+        k = 0
+        for flag in below:
+            if not flag:
+                break
+            k += 1
+        out["below_ma60_days"] = k
+    out["beta_60d"] = None
+    out["trade_days_20d"] = int((v.iloc[-20:] > 0).sum())
+    if market is not None and len(market):
+        m = market[market.index <= c.index[-1]].astype(float)
+        mdays = m.index[-20:]
+        out["trade_days_20d"] = int(sum(1 for x in mdays if x in v.index and v.loc[x] > 0))
+        pair = pd.concat([c.pct_change(), m.pct_change()], axis=1, join="inner").dropna().iloc[-60:]
+        if len(pair) >= 60 and pair.iloc[:, 1].var() > 0:
+            out["beta_60d"] = pair.iloc[:, 0].cov(pair.iloc[:, 1]) / pair.iloc[:, 1].var()
+
     # 歷史不足的欄位一律留空（EMA／Wilder 在資料太短時數值不穩定）
     for k, need in MIN_BARS.items():
         if n < need:
             out[k] = None
     clean = {}
-    for k in BASE_COLUMNS[2:] + NEW_COLUMNS:
+    for k in BASE_COLUMNS[2:] + NEW_COLUMNS + V3_COLUMNS:
         x = out.get(k)
         if x is None or (isinstance(x, float) and (math.isnan(x) or math.isinf(x))):
             clean[k] = None
         else:
-            clean[k] = int(x) if k == "gap_flag" else round(float(x), ROUND.get(k, 6))
+            clean[k] = int(x) if k in ("gap_flag", "below_ma60_days", "trade_days_20d") else round(float(x), ROUND.get(k, 6))
     return clean
 
 
@@ -161,6 +191,8 @@ def build_rows(d: date, universe: list[dict], bars: dict[str, pd.DataFrame]) -> 
     """
     rows, missing, notes = [], [], []
     last_dates = {}
+    if MARKET_CODE not in bars:
+        notes.append("沒有大盤（TAIEX）資料：beta_60d 留空、trade_days_20d 只看自己的成交量")
     for u in universe:
         df = bars.get(u["code"])
         if df is None or df.empty:
@@ -185,7 +217,8 @@ def build_rows(d: date, universe: list[dict], bars: dict[str, pd.DataFrame]) -> 
         df = df[df.index.date <= d].dropna(subset=["Close"])
         if last_dates[code] != d:
             notes.append(f"{code}：最新資料停在 {last_dates[code]}（可能暫停交易），以該日計算")
-        feats = indicators(df)
+        mkt = bars.get(MARKET_CODE)
+        feats = indicators(df, mkt["Close"] if mkt is not None and not mkt.empty else None)
         short = [k for k, x in feats.items() if x is None]
         if short:
             notes.append(f"{code}：只有 {len(df)} 根 K 棒，{len(short)} 個欄位留空（{', '.join(short[:4])}{'…' if len(short) > 4 else ''}）")
@@ -219,13 +252,15 @@ def download(universe: list[dict], end: date | None = None) -> dict[str, pd.Data
     import yfinance as yf
 
     tickers = {u["code"] + SUFFIX[u["market"]]: u["code"] for u in universe if u["market"] in SUFFIX}
+    tickers[MARKET_TICKER] = MARKET_CODE
     kw = {"period": config.FEATURE_HISTORY_PERIOD} if end is None else {
         "start": (pd.Timestamp(end) - pd.DateOffset(months=config.FEATURE_HISTORY_MONTHS)).date().isoformat(),
         "end": (pd.Timestamp(end) + pd.Timedelta(days=1)).date().isoformat()}
     last = None
     for _ in range(config.FETCH_RETRIES):
         try:
-            raw = yf.download(list(tickers), auto_adjust=True, progress=False, group_by="ticker",
+            # A-N18：auto_adjust=True 時最新一根的還原價可能還是空值 → 改抓未還原價，自己乘還原比例
+            raw = yf.download(list(tickers), auto_adjust=False, progress=False, group_by="ticker",
                               threads=True, **kw)
             break
         except Exception as e:          # 網路錯誤重試
@@ -235,10 +270,24 @@ def download(universe: list[dict], end: date | None = None) -> dict[str, pd.Data
     out = {}
     for t, code in tickers.items():
         if t in raw.columns.get_level_values(0):
-            df = raw[t][["Open", "High", "Low", "Close", "Volume"]].dropna(how="all")
+            df = adjust(raw[t])
             if not df.empty:
                 df.index = pd.to_datetime(df.index).tz_localize(None)
                 out[code] = df
+    return out
+
+
+def adjust(df: pd.DataFrame) -> pd.DataFrame:
+    """未還原日線 → 還原權值日線。還原比例 = Adj Close ÷ Close；某天 Adj Close 缺漏時沿用前一天的比例（A-N18）。"""
+    df = df.dropna(subset=["Close"])
+    if df.empty:
+        return df[["Open", "High", "Low", "Close", "Volume"]] if len(df.columns) else df
+    if "Adj Close" in df.columns:
+        ratio = (df["Adj Close"] / df["Close"]).replace([np.inf, -np.inf], np.nan).ffill().fillna(1.0)
+    else:
+        ratio = pd.Series(1.0, index=df.index)
+    out = pd.DataFrame({k: df[k] * ratio for k in ("Open", "High", "Low", "Close")}, index=df.index)
+    out["Volume"] = df["Volume"].fillna(0)
     return out
 
 
