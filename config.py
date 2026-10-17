@@ -118,6 +118,9 @@ FETCH_BACKOFF_SEC = 5             # 重試間隔（第 n 次等 n × 5 秒）
 OFFICIAL_READY_TIME = "17:00"     # 交易日幾點後視為當天資料已公布（collect_daily 預設日期用；實際以資料日期檢查為準）
 OFFICIAL_CONTENT_TIME = "13:30"   # sources 的 content_as_of：資料描述的是當日 13:30 收盤
 COLLECT_LOG_PATH = "logs/collect_history.csv"   # 每次收集的執行紀錄
+TWSE_MI_INDEX_URL = "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date={yyyymmdd}&type=ALLBUT0999&response=json"   # 上市每日收盤行情（可指定日期）
+COLLECT_BACKFILL_DAYS = 5         # 每次執行時，自動回補最近幾個交易日的缺漏（上市可回補；上櫃只能補最新一天）
+TWSE_RWD_SLEEP = 3                # 連續查詢 TWSE 網站的間隔秒數（避免被封鎖）
 
 # ----- B4 帳務 -----
 DATAPACK_PATTERN = "state/datapack_{trade_date}.json"   # DataPack 存檔位置；日期 = DataPack 的 trade_date（要繳交的那一天）
@@ -127,3 +130,13 @@ RECONCILE_CASH_TOL = 1000.0       # TODO：自算與 DataPack 的現金／淨值
 FEATURE_HISTORY_MONTHS = 9        # 個股歷史長度（月）；MA60 斜率需要約 80 個交易日（P-A6）
 FEATURE_HISTORY_PERIOD = "9mo"    # 同上，給 yfinance period 參數用
 FEATURES_LOG_PATH = "logs/features_history.csv"   # 每次計算的執行紀錄
+
+# ----- B11 市場層 -----
+MARKET_DIR = "data/market"        # ② 市場層 YYYY-MM-DD.json 與 .sources.json、taiex_history.csv
+MARKET_HISTORY_MONTHS = 24        # TAIEX 歷史長度（252 日波動率百分位需要約 1.5 年）
+
+# ----- B9 籌碼 -----
+CHIPS_DIR = "data/chips"          # ② 籌碼 YYYY-MM-DD.csv 與 .sources.json；每日原始資料在 daily/
+TWSE_T86_URL = "https://www.twse.com.tw/rwd/zh/fund/T86?date={yyyymmdd}&selectType=ALLBUT0999&response=json"          # 上市三大法人（可指定日期）
+TWSE_QFIIS_URL = "https://www.twse.com.tw/rwd/zh/fund/MI_QFIIS?date={yyyymmdd}&selectType=ALLBUT0999&response=json"  # 上市外資持股（可指定日期）
+TPEX_3INSTI_URL = "https://www.tpex.org.tw/openapi/v1/tpex_3insti_daily_trading"   # TODO：上櫃三大法人（只有最新一天；欄位以 --probe 實測確認）

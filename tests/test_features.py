@@ -144,10 +144,64 @@ def test_build_writes_contract_files(tmp_path, monkeypatch):
     header = (tmp_path / "features" / "2026-10-14.csv").read_text(encoding="utf-8").splitlines()[0]
     sample = (ft.ROOT / "tests" / "fixtures" / "contracts" / "features_sample.csv").read_text(encoding="utf-8-sig").splitlines()[0]
     assert header.startswith(sample)                                  # contracts ② 原欄位在前、順序不變
-    assert header.split(",")[len(sample.split(",")):] == ft.NEW_COLUMNS
+    assert header.split(",")[len(sample.split(",")):] == ft.NEW_COLUMNS + ft.V3_COLUMNS
     src = json.loads((tmp_path / "features" / "2026-10-14.sources.json").read_text(encoding="utf-8"))
     sample_src = json.loads((ft.ROOT / "tests" / "fixtures" / "contracts" / "features_sample.sources.json").read_text(encoding="utf-8-sig"))
     assert set(src[0]) == set(sample_src[0]) and src[0]["authority"] == "vendor"
     with open(tmp_path / "features" / "2026-10-14.csv", encoding="utf-8") as f:
         rows = {r["code"]: r for r in csv.DictReader(f)}
     assert rows["9999"]["ret_5d"] == "" and rows["2330"]["rsi14"] != ""
+
+
+
+# ---------- P-A14：策略 v3 新增 4 欄 ----------
+
+def test_mdd_and_below_ma60():
+    df = _bars(n=100)
+    c = df["Close"].copy()
+    c.iloc[-10:] = c.iloc[-11] * np.linspace(0.95, 0.70, 10)       # 最後 10 天一路下跌 30%
+    df["Close"] = c
+    df["High"], df["Low"], df["Open"] = c * 1.01, c * 0.99, c
+    f = ft.indicators(df)
+    assert f["mdd_20d"] == pytest.approx(0.70 - 1, abs=1e-3)
+    ma60 = c.rolling(60).mean()
+    k = 0
+    for x, m in zip(c.iloc[::-1], ma60.iloc[::-1]):
+        if x < m:
+            k += 1
+        else:
+            break
+    assert f["below_ma60_days"] == k and k > 0
+    assert ft.indicators(_bars(n=100))["below_ma60_days"] == 0      # 一路上漲 → 0
+
+
+def test_beta_and_trade_days_with_market():
+    mkt = _bars(n=120, seed=7)
+    stock = mkt.copy()
+    r = mkt["Close"].pct_change().fillna(0)
+    stock["Close"] = 50 * (1 + 2 * r).cumprod()                      # 日報酬恰為大盤 2 倍 → beta = 2
+    stock["High"], stock["Low"], stock["Open"] = stock["Close"] * 1.01, stock["Close"] * 0.99, stock["Close"]
+    stock.iloc[-3, stock.columns.get_loc("Volume")] = 0              # 近 20 日有 1 天沒成交
+    f = ft.indicators(stock, mkt["Close"])
+    assert f["beta_60d"] == pytest.approx(2.0, abs=1e-6)
+    assert f["trade_days_20d"] == 19
+    assert ft.indicators(stock)["beta_60d"] is None                  # 沒有大盤 → 留空
+
+
+def test_adjust_fills_missing_last_adj_close():
+    """A-N18：最新一根的 Adj Close 是空值時，沿用前一天的還原比例，不能把最新一天丟掉。"""
+    idx = pd.bdate_range(end="2026-10-16", periods=3)
+    raw = pd.DataFrame({"Open": [100, 102, 104], "High": [101, 103, 105], "Low": [99, 101, 103],
+                        "Close": [100.0, 102.0, 104.0], "Adj Close": [90.0, 91.8, np.nan],
+                        "Volume": [1, 1, 1]}, index=idx)
+    out = ft.adjust(raw)
+    assert len(out) == 3 and out.index[-1] == pd.Timestamp("2026-10-16")
+    assert out["Close"].iloc[-1] == pytest.approx(104 * 0.9)
+
+
+def test_build_rows_passes_market():
+    bars = {"2330": _bars(seed=8), "2317": _bars(seed=9), "6488": _bars(seed=10), ft.MARKET_CODE: _bars(seed=11)}
+    rows, _, notes = ft.build_rows(D, UNI, bars)
+    by = {r["code"]: r for r in rows}
+    assert by["2330"]["beta_60d"] is not None and by["2330"]["trade_days_20d"] == 20
+    assert not any("TAIEX" in n for n in notes)

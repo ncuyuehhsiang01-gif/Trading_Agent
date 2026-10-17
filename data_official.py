@@ -2,10 +2,12 @@
 
 只負責「抓」與「整理」，不寫檔；寫檔與每日流程在 collect_daily.py。
 
-來源（只提供最新一個交易日，所以必須每天收集）：
-    上市 TWSE  https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL
+來源：
+    上市 TWSE  優先：每日收盤行情 MI_INDEX（可指定日期，收盤後即有資料，也能回補過去的交易日）
+               https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date=YYYYMMDD&type=ALLBUT0999&response=json
+               備援：https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL（只有最新一天，且更新較晚）
                欄位 Date, Code, ClosingPrice, TradeVolume, TradeValue, ...
-    上櫃 TPEx  https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes
+    上櫃 TPEx  https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes（只有最新一天，必須每天收集）
                欄位 Date, SecuritiesCompanyCode, Close, TradingShares, TransactionAmount, ...
 日期為民國格式（1151008 = 2026-10-08）；無成交時價格欄位是 "--" 或 " ---"。
 
@@ -51,13 +53,73 @@ def _get_json(url: str) -> list[dict]:
     raise RuntimeError(f"抓取失敗（已重試 {config.FETCH_RETRIES} 次）：{url}：{last}")
 
 
-def fetch_all() -> dict:
-    """抓上市與上櫃，回傳原始資料與抓取時間（供存檔與 sources 使用）。"""
-    twse = _get_json(config.TWSE_DAILY_URL)
+def _get_any(url: str) -> dict | list:
+    """GET JSON（不限格式）；失敗重試。"""
+    import requests
+
+    last = None
+    for i in range(config.FETCH_RETRIES):
+        try:
+            r = requests.get(url, timeout=config.FETCH_TIMEOUT, headers={"User-Agent": "Mozilla/5.0"})
+            r.raise_for_status()
+            return r.json()
+        except Exception as e:
+            last = e
+            time.sleep(config.FETCH_BACKOFF_SEC * (i + 1))
+    raise RuntimeError(f"抓取失敗（已重試 {config.FETCH_RETRIES} 次）：{url}：{last}")
+
+
+def twse_mi_index_url(d: date) -> str:
+    return config.TWSE_MI_INDEX_URL.format(yyyymmdd=d.strftime("%Y%m%d"))
+
+
+def parse_mi_index(js: dict, d: date) -> list[dict]:
+    """TWSE MI_INDEX 回應 → STOCK_DAY_ALL 格式的紀錄（讓後面的解析共用）。
+
+    找 fields 含「證券代號」與「收盤價」的表格；查無資料（假日、日期未到）時 raise StaleDataError。
+    """
+    tables = js.get("tables") or []
+    if not tables and js.get("fields") and js.get("data"):        # 舊版格式
+        tables = [{"fields": js["fields"], "data": js["data"]}]
+    for t in tables:
+        f = t.get("fields") or []
+        if "證券代號" in f and "收盤價" in f and t.get("data"):
+            ix = {name: i for i, name in enumerate(f)}
+            roc = f"{d.year - 1911}{d:%m%d}"
+            out = []
+            for row in t["data"]:
+                g = lambda k: row[ix[k]] if k in ix and ix[k] < len(row) else None
+                out.append({"Date": roc, "Code": str(g("證券代號")).strip(),
+                            "TradeVolume": g("成交股數"), "TradeValue": g("成交金額"),
+                            "OpeningPrice": g("開盤價"), "HighestPrice": g("最高價"),
+                            "LowestPrice": g("最低價"), "ClosingPrice": g("收盤價")})
+            return out
+    raise StaleDataError(f"TWSE MI_INDEX 沒有 {d} 的個股收盤行情（stat = {js.get('stat')!r}；可能是假日或尚未公布）")
+
+
+def fetch_twse_by_date(d: date) -> tuple[list[dict], str]:
+    url = twse_mi_index_url(d)
+    return parse_mi_index(_get_any(url), d), url
+
+
+def fetch_all(d: date | None = None) -> dict:
+    """抓上市與上櫃，回傳原始資料、抓取時間與實際使用的網址（供存檔與 sources 使用）。
+
+    d 有值時上市優先用 MI_INDEX 抓該日；失敗再改用 STOCK_DAY_ALL（最新一天）。
+    """
+    twse, twse_url, note = None, config.TWSE_DAILY_URL, ""
+    if d is not None:
+        try:
+            twse, twse_url = fetch_twse_by_date(d)
+        except Exception as e:
+            note = f"TWSE MI_INDEX 失敗，改用 STOCK_DAY_ALL：{e}"
+    if twse is None:
+        twse = _get_json(config.TWSE_DAILY_URL)
     twse_at = now_taipei()
     tpex = _get_json(config.TPEX_DAILY_URL)
     tpex_at = now_taipei()
-    return {"twse": twse, "twse_fetched_at": twse_at, "tpex": tpex, "tpex_fetched_at": tpex_at}
+    return {"twse": twse, "twse_fetched_at": twse_at, "twse_url": twse_url,
+            "tpex": tpex, "tpex_fetched_at": tpex_at, "note": note}
 
 
 # ----------------------------------------------------------------------
@@ -186,13 +248,14 @@ def build_rows(d: date, universe: list[dict], twse: dict, tpex: dict,
     return rows, missing, notes
 
 
-def build_sources(d: date, twse_fetched_at: datetime, tpex_fetched_at: datetime) -> list[dict]:
+def build_sources(d: date, twse_fetched_at: datetime, tpex_fetched_at: datetime,
+                  twse_url: str | None = None) -> list[dict]:
     """介面 ② 的 .sources.json（不含 source_id，由 A 編號）。"""
     content_as_of = f"{d.isoformat()}T{config.OFFICIAL_CONTENT_TIME}:00+08:00"
     fmt = "%Y-%m-%dT%H:%M:%S+08:00"
     return [
         {"authority": "twse", "name": "TWSE 上市個股日收盤價量",
-         "url": config.TWSE_DAILY_URL, "content_as_of": content_as_of,
+         "url": twse_url or config.TWSE_DAILY_URL, "content_as_of": content_as_of,
          "fetched_at": twse_fetched_at.astimezone(TZ).strftime(fmt)},
         {"authority": "tpex", "name": "TPEx 上櫃股票每日收盤行情",
          "url": config.TPEX_DAILY_URL, "content_as_of": content_as_of,
