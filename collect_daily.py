@@ -17,7 +17,8 @@ import argparse
 import csv
 import json
 import sys
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
+import time as _time
 from pathlib import Path
 
 import config
@@ -88,11 +89,16 @@ def collect(d: date, raw: dict | None = None) -> dict:
     raw：測試時可直接傳入 fetch_all() 格式的資料，跳過網路。
     """
     try:
-        raw = raw or do.fetch_all()
+        raw = raw or do.fetch_all(d)
+        if raw.get("note"):
+            notes_pre = [raw["note"]]
+        else:
+            notes_pre = []
         universe = load_universe()
         twse = do.parse_records(raw["twse"], "twse")
         tpex = do.parse_records(raw["tpex"], "tpex")
         rows, missing, notes = do.build_rows(d, universe, twse, tpex, load_close(prev_trade_date(d)))
+        notes = notes_pre + notes
     except Exception as e:
         _log(d, {}, str(e))
         raise
@@ -117,7 +123,7 @@ def collect(d: date, raw: dict | None = None) -> dict:
     missing = [u["code"] for u in universe if u["code"] not in have]
 
     _write_csv(csv_path, rows)
-    sources = [s for s in do.build_sources(d, raw["twse_fetched_at"], raw["tpex_fetched_at"]) if fresh[s["authority"]]]
+    sources = [s for s in do.build_sources(d, raw["twse_fetched_at"], raw["tpex_fetched_at"], raw.get("twse_url")) if fresh[s["authority"]]]
     if src_path.exists():
         got = {s["authority"] for s in sources}
         with open(src_path, encoding="utf-8") as f:
@@ -142,23 +148,46 @@ def collect(d: date, raw: dict | None = None) -> dict:
     return result
 
 
+def incomplete_dates(end: date, n: int) -> list[date]:
+    """end（含）往前 n 個交易日中，官方價量檔不存在或有缺漏的日期（由舊到新）。"""
+    from trade_calendar import trade_dates_between
+    days = [x for x in trade_dates_between(end - timedelta(days=n * 3), end)][-n:]
+    universe = {u["code"] for u in load_universe()}
+    out = []
+    for x in days:
+        if len(load_close(x).keys() & universe) < len(universe):
+            out.append(x)
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="每日收集官方價量（B2）")
-    ap.add_argument("--date", help="資料所屬交易日 YYYY-MM-DD；預設為最近一個已收盤交易日")
+    ap.add_argument("--date", help="資料所屬交易日 YYYY-MM-DD；預設為最近一個已收盤交易日，並自動回補最近幾天的缺漏")
     args = ap.parse_args(argv)
-    d = date.fromisoformat(args.date) if args.date else default_date()
+    if args.date:
+        targets = [date.fromisoformat(args.date)]
+    else:
+        d0 = default_date()
+        targets = [x for x in incomplete_dates(d0, config.COLLECT_BACKFILL_DAYS) if x != d0] + [d0]
 
-    print(f"收集 {d} 的官方價量 …")
-    try:
-        res = collect(d)
-    except Exception as e:
-        print(f"失敗：{e}")
-        return 1
-    n = res["n_total"] - len(res["missing"])
-    print(f"完成：{n}/{res['n_total']} 檔有收盤價；檔案 → {res['files'][0]}")
-    for msg in res["notes"]:
-        print("  -", msg)
-    return 0 if res["ok"] else 2
+    code = 0
+    for i, d in enumerate(targets):
+        if i:
+            _time.sleep(config.TWSE_RWD_SLEEP)          # TWSE 網站有頻率限制
+        print(f"收集 {d} 的官方價量 …")
+        try:
+            res = collect(d)
+        except Exception as e:
+            print(f"  失敗：{e}")
+            code = max(code, 1) if d == targets[-1] else code
+            continue
+        n = res["n_total"] - len(res["missing"])
+        print(f"  完成：{n}/{res['n_total']} 檔有收盤價；檔案 → {res['files'][0]}")
+        for msg in res["notes"]:
+            print("    -", msg)
+        if d == targets[-1] and not res["ok"]:
+            code = max(code, 2)
+    return code
 
 
 if __name__ == "__main__":
