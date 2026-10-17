@@ -71,9 +71,11 @@ def _weights(holdings: dict[str, int], prev_close: dict[str, float], nav: float)
 class _Facts:
     """依需要產生 observations，避免重複；每筆都引用官方價量來源。"""
 
-    def __init__(self, sources: list[dict], universe: dict[str, dict]):
+    def __init__(self, sources: list[dict], universe: dict[str, dict], price_ids: dict[str, str] | None = None):
         self.sources = sources
         self.universe = universe
+        self.price_ids = price_ids or {}           # 代號 → 該檔價格的 source_id（A4 改用 DataPack／yfinance 時）
+        self.authority = {s["source_id"]: s.get("authority") for s in sources}
         self.by_market = {}
         for s in sources:
             if s.get("authority") == "twse":
@@ -85,8 +87,14 @@ class _Facts:
         self._stock: dict[str, str] = {}
 
     def _src(self, code: str) -> list[str]:
+        if code in self.price_ids:
+            return [self.price_ids[code]]
         market = self.universe.get(code, {}).get("market")
         return [self.by_market.get(market, self.all_ids[0])]
+
+    def price_label(self, code: str) -> str:
+        official = self.authority.get(self._src(code)[0]) in ("twse", "tpex")
+        return "官方收盤價" if official else "收盤價"
 
     def add(self, obs_id: str, topic: str, statement: str, values: dict, refs: list[str]) -> str:
         self.obs.append({"obs_id": obs_id, "source_ref": refs, "topic": topic,
@@ -99,7 +107,7 @@ class _Facts:
         name = self.universe.get(code, {}).get("name", "")
         lot_pct = close * config.LOT_SIZE / nav
         values = {"close": close, "lot_pct_of_nav": round(lot_pct, 6)}
-        text = f"{code} {name} T-1 官方收盤價 {_price(close)} 元，一張占淨值 {_pct(lot_pct)}"
+        text = f"{code} {name} T-1 {self.price_label(code)} {_price(close)} 元，一張占淨值 {_pct(lot_pct)}"
         if shares:
             w = shares * close / nav
             values.update({"shares": shares, "weight": round(w, 6)})
@@ -115,12 +123,15 @@ class _Facts:
 def build_fallback(trade_date: date,
                    state: dict,
                    prev_close: dict[str, float],
-                   official_sources: list[dict]) -> dict:
+                   official_sources: list[dict],
+                   price_source: dict[str, int] | None = None) -> dict:
     """依保底規則產生 D-Plan 的各層（不含 orders），格式見模組說明。
 
     - state：介面 ③（nav、cash、holdings，選填 overweight_days）
     - prev_close：{代號: T-1 收盤價}；**每一檔持股都必須有價格**，第一天至少要有 20 檔候選股的價格
     - official_sources：價格的來源資訊（介面 ② 的 *.sources.json，或 A4 改用 DataPack／yfinance 時的來源），至少一筆
+    - price_source：選填，{代號: official_sources 的索引}，指定每檔價格引用哪一筆來源；
+      沒有指定的股票依市場引用 twse／tpex 來源
     資料不足以產生合規計畫時 raise ValueError，訊息說明缺什麼。
     """
     if not official_sources:
@@ -136,16 +147,19 @@ def build_fallback(trade_date: date,
     sources = copy.deepcopy(official_sources)
     for i, s in enumerate(sources, start=1):
         s["source_id"] = f"src_{s.get('authority', 'x')}_{i}"
-    facts = _Facts(sources, uni_map)
+    price_ids = {str(c): sources[i]["source_id"] for c, i in (price_source or {}).items() if 0 <= i < len(sources)}
+    facts = _Facts(sources, uni_map, price_ids)
+    all_official = all(s.get("authority") in ("twse", "tpex") for s in sources)
+    price_word = "官方收盤價" if all_official else "收盤價"
 
     as_of = state.get("as_of", "")
     n_priced = sum(1 for r in universe if prev_close.get(r["code"]))
     o_mkt = facts.add("O_market", "market_coverage",
-                      f"標的池 {len(universe)} 檔中，{n_priced} 檔取得 {as_of} 官方收盤價",
+                      f"標的池 {len(universe)} 檔中，{n_priced} 檔取得 {as_of} {price_word}",
                       {"n_universe": len(universe), "n_priced": n_priced}, facts.all_ids)
     stock_value = sum(s * prev_close[c] for c, s in holdings.items())
     o_port = facts.add("O_portfolio", "portfolio",
-                       f"依 {as_of} 官方收盤價計算，目前持股 {len(holdings)} 檔、股票市值 {_money(stock_value)} 元，"
+                       f"依 {as_of} {price_word}計算，目前持股 {len(holdings)} 檔、股票市值 {_money(stock_value)} 元，"
                        f"占前日結算淨值 {_money(nav)} 元的 {_pct(stock_value / nav)}；現金 {_money(cash)} 元（{_pct(cash / nav)}）",
                       {"n_holdings": len(holdings), "stock_value": round(stock_value, 2), "nav": nav,
                        "cash": cash, "cash_pct": round(cash / nav, 6)}, facts.all_ids)

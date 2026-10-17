@@ -1,8 +1,9 @@
 # 介面約定（contracts.md）
 
-版本：v1.2（2026-10-14）｜狀態：A 起草，內容為 B 已接受的提案（P-A1～P-A13），待 B 在 A3 PR 確認文字
+版本：v1.3（2026-10-16）｜狀態：v1.2 B 已確認（A3 PR）；v1.3 為 A4 實作後的補充，待 B 在 A4 PR 確認
 修訂：v1.0（10/8）A 起草、B 於 10/9 確認；v1.1（10/13）修正 ① 日期範例（B-N1）、寫明 A／B 檢查分工（B-N3）、M1 預期結果改為實測結果；
-v1.2（10/14）③ 改以 DataPack 為準並列出選填欄位（P-A12、P-A5、B4）、新增 ⑤ 提交紀錄（P-A1）、⑥ B 的流程函式（P-A2）、⑦ run_all 命令列（P-A3）、② 已接受的擴充（P-A4、P-A6、P-A7、P-A8、P-A13）、帳務範例檔、刪除 10-27 舊範例的說明（B-N7）
+v1.2（10/14）③ 改以 DataPack 為準並列出選填欄位（P-A12、P-A5、B4）、新增 ⑤ 提交紀錄（P-A1）、⑥ B 的流程函式（P-A2）、⑦ run_all 命令列（P-A3）、② 已接受的擴充（P-A4、P-A6、P-A7、P-A8、P-A13）、帳務範例檔、刪除 10-27 舊範例的說明（B-N7）；
+v1.3（10/16）A4 實作：⑤ 已上線、⑥ `features.build` 已實作並寫明 run_all 的呼叫方式、⑦ 新增 `--offline` 與 phase 預設、決策來源介面；② 刪除已確認的「待 B 確認」（B 的 A3 審查建議）
 來源：`claude/協作約定.md` 第 5 節。兩者不一致時以本檔為準，並同步更新協作約定。
 變更規則：須 A、B 兩人同意，且與程式、範例檔放在同一個 Pull Request（協作約定第 9.4 節）。
 
@@ -55,7 +56,7 @@ code,market,close,trade_volume,trade_value,vwap
 | trade_value | int | 成交金額（元） |
 | vwap | float | 成交均價 = trade_value ÷ trade_volume（帳務以 T 日 vwap 成交） |
 
-當日無成交的股票：仍列出，`close` 填最近一次收盤價，`trade_volume = trade_value = 0`，`vwap` 留空。（待 B 確認）
+當日無成交的股票：仍列出，`close` 填最近一次收盤價，`trade_volume = trade_value = 0`，`vwap` 留空。
 
 ### 來源資訊 `data/official/YYYY-MM-DD.sources.json`
 
@@ -207,7 +208,7 @@ BUY／ADD 必須在 150 檔內、funding_for 只能標在 TRIM／SELL_ALL 且指
 
 ## ⑤ 提交紀錄（A 產生，B 的帳務讀取；P-A1）
 
-`logs/submissions.csv`（A4 實作）：
+`logs/submissions.csv`（A4 已實作，`run_all.record_submission`）：
 
 ```csv
 trade_date,file,sha256,kind,generated_at,submitted_at,status
@@ -216,6 +217,7 @@ trade_date,file,sha256,kind,generated_at,submitted_at,status
 
 - `kind`：產生這份 D-Plan 的決策來源（`llm`、`scoring`、`fallback`）。
 - `status`：`generated` → `submitted` → `accepted`／`warned`／`rejected`；產生時由 A 寫入，提交與結果由提交步驟或輪值人更新。
+- 每次產出（含清晨重算後同檔名重新產出）都附加一列；同一個 `file` 有多列時以最後一列為準。清晨重算股數不變時不新增列。
 - 帳務以 DataPack 的 `prev_day_orders` 判斷前日是否成交；⑤ 只作為本隊的提交紀錄。⑤ 上線前，`ledger` 暫讀 `output/*_<日期>.json` 的 orders。
 
 ---
@@ -225,20 +227,27 @@ trade_date,file,sha256,kind,generated_at,submitted_at,status
 ```python
 collect_daily.collect(d: date) -> dict    # B2：收集 d 日官方價量
 ledger.settle(d: date) -> dict            # B4：d = 結算日（下一份 D-Plan 的 T-1），寫出 state/portfolio_d.json
-features.build(d: date) -> dict           # B5：d 日特徵表（尚未實作）
+features.build(d: date) -> dict           # B5：d 日特徵表（已實作；失敗 raise StaleDataError 等）
 ```
 
 - 回傳都含 `{"ok": bool, "missing": [...], "files": [路徑], "notes": [訊息]}`；`collect` 另有 `n_total`，`settle` 另有 `state`（介面 ③）。
 - `ok = false` 表示有缺漏但已存檔，run_all 照常繼續並記錄；無法繼續的錯誤一律 raise，由 run_all 捕捉後改走保底。
 - `ledger.settle`：以 DataPack 為準並自算核對；DataPack 不存在時改用自算（`source = self`、`reconciled = false`）；
   `DataPackNotReady` 時 run_all 稍後重試，仍不行改用前一份 ③ 並只交保底版。
+- run_all 的實際呼叫（A4）：
+  - `collect(T-1)`、`features.build(T-1)` 失敗只記錄，流程繼續（價格改用其他來源；需要特徵的決策來源改走下一個）。
+  - `settle(T-1)` 遇到 `DataPackNotReady` 時重試 `config.SETTLE_RETRIES` 次（間隔 `SETTLE_RETRY_WAIT_SEC` 秒）；
+    仍不行就以 `settle(T-1, datapack=<不存在的路徑>)` 改用自算帳務（`source = self`）。
+    再不行才用 T 以前最新一份 ③，且只交保底版；該份 ③ 沒有持股時不產出（避免重複建倉）。
+  - 完全沒有任何 ③、且 T 不晚於 `config.FIRST_TRADE_DATE` 時（試運行第一天），run_all 以全現金寫出
+    `state/portfolio_<T-1>.json`（`source = initial`、`reconciled = false`），讓隔天的自算帳務能接續。
 
 ---
 
 ## ⑦ run_all 命令列與結束代碼（A 提供，B8 排程使用；P-A3）
 
 ```
-python run_all.py [--phase evening|morning] [--now YYYY-MM-DDTHH:MM] [--no-submit]
+python run_all.py [--phase evening|morning] [--now YYYY-MM-DDTHH:MM] [--no-submit] [--offline]
 ```
 
 | 結束代碼 | 意思 |
@@ -247,7 +256,13 @@ python run_all.py [--phase evening|morning] [--now YYYY-MM-DDTHH:MM] [--no-submi
 | 2 | 改交保底版 D-Plan |
 | 1 | 沒有產出 D-Plan |
 
-`--now` 用於以過去日期模擬（M2）；`--no-submit` 只產出不提交。（A4 實作）
+- `--phase` 不指定時，`config.MORNING_BEFORE`（12:00）以前為 morning，否則為 evening。T 一律由 `trade_calendar.next_trade_date(now)` 決定。
+- `--now` 用於以過去日期模擬（M2）；`--no-submit` 只產出不提交（提交步驟尚未實作，目前都只產出）；
+  `--offline` 不連網，略過官方價量收集、特徵表與 yfinance，只用已存在的檔案。
+- morning：重新收集 T-1 官方價量並結算，用新價格換算昨晚 D-Plan 的股數；相同 → 保留原檔（不新增 ⑤）；
+  不同 → 同檔名重新產出並新增 ⑤ 一列（需要重繳）；昨晚的檔案不存在或不再通過檢查 → 重新跑決策來源。
+- 每次執行在 `logs/run_history.csv` 附加一列（步驟結果、狀態來源、價格來源、決策來源嘗試紀錄、結束代碼、notes）。
+- B8 排程：晚上 19:30 後與清晨各執行一次；結束代碼 2 發警告通知、1 發緊急通知。
 
 ---
 
@@ -259,7 +274,10 @@ python run_all.py [--phase evening|morning] [--now YYYY-MM-DDTHH:MM] [--no-submi
 | `dplan_check.py` | `check_schema`、`check_structure`、`check_dplan`（內部呼叫 `check_numbers`） | A2 |
 | `fallback_agent.py` | `build_fallback`（保底 2：第一天等權重、之後全數續抱並做合規修正） | A3 |
 
-決策來源（保底、評分引擎、LLM）都回傳同一個格式，再經過同一個出口 `derive_orders` → `build_dplan` → `check_dplan`：
+決策來源（保底、評分引擎、LLM）都回傳同一個格式，再經過同一個出口 `derive_orders` → `build_dplan` → `check_dplan`
+（`run_all.assemble`）。決策來源的函式為 `decide(run, feedback) -> dict`，嘗試順序為 `config.DECISION_SOURCES`，
+詳見 `run_all.py` 開頭說明；回傳值可另外帶 `model_provider`、`model_version`、token 數，寫進 `agent_metadata`
+（保底版為 `other`／`rule-based-fallback`）：
 
 ```python
 {"agent": "fallback", "mode": "day1" | "hold",
