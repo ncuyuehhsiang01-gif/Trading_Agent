@@ -276,5 +276,8 @@ def check_numbers(dplan: dict, state: dict, prev_close: dict[str, float]) -> lis
     errs += _check_portfolio(p, dplan, state)
     errs += _check_posture(p, dplan, state)
     errs += _check_funding(dplan, state, prev_close)
-    # Active Share：B6 完成後在這裡加入
+    # ⑧ Active Share（B6）：用委託後權重；沒有 ETF 持股資料時不檢查
+    if config.ACTIVE_SHARE_CHECK:
+        import active_share
+        errs += active_share.check(p["weights"])
     return errs

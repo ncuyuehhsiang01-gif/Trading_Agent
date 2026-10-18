@@ -140,3 +140,14 @@ CHIPS_DIR = "data/chips"          # ② 籌碼 YYYY-MM-DD.csv 與 .sources.json�
 TWSE_T86_URL = "https://www.twse.com.tw/rwd/zh/fund/T86?date={yyyymmdd}&selectType=ALLBUT0999&response=json"          # 上市三大法人（可指定日期）
 TWSE_QFIIS_URL = "https://www.twse.com.tw/rwd/zh/fund/MI_QFIIS?date={yyyymmdd}&selectType=ALLBUT0999&response=json"  # 上市外資持股（可指定日期）
 TPEX_3INSTI_URL = "https://www.tpex.org.tw/openapi/v1/tpex_3insti_daily_trading"   # TODO：上櫃三大法人（只有最新一天；欄位以 --probe 實測確認）
+
+# ----- B6 Active Share -----
+ACTIVE_SHARE_CHECK = True         # check_numbers 第 8 項；沒有 ETF 持股資料時自動略過
+ACTIVE_SHARE_RENORMALIZE = False  # TODO：官方權重口徑未確認；False = 占淨值權重（較嚴）、True = 前 15 大正規化
+ACTIVE_ETF_LIST_PATH = "etf_list.csv"        # 官方主動型 ETF 列表（2026/9/11，30 檔）
+ETF_HOLDINGS_DIR = "data/etf_holdings"       # 主動型 ETF 前 15 大持股；manual.csv 可手動覆蓋
+MONEYDJ_HOLDINGS_URL = "https://www.moneydj.com/ETF/X/Basic/Basic0007a.xdjhtm?etfid={etf}.TW"
+
+# ----- B8 排程、通知、備份 -----
+NOTIFY_LOG_PATH = "logs/notify.log"          # 所有通知都記在這裡；.env 設 NOTIFY_WEBHOOK_URL 時另外送出（Discord／Slack）
+BACKUP_SUBDIRS = ("data", "logs", "output", "state")   # 每日備份的資料夾；.env 設 BACKUP_DIR（例：Google 雲端硬碟資料夾）
