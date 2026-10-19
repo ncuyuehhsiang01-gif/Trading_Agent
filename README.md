@@ -362,7 +362,7 @@ $env:RELEASE_CHECK = "1"; pytest tests/test_release_ready.py -v; Remove-Item Env
 
 | 項目 | 位置 | 目前的暫時值 | 何時處理 | 負責 |
 | --- | --- | --- | --- | --- |
-| 隊伍代號 | `config.TEAM_ID` | `TEAM_000` | 報名後（10/19 前）填主辦方配發的代號 | A |
+| ~~隊伍代號~~ | `config.TEAM_ID` | ✅ 已填 `TEAM_11624`（10/19） | — | A |
 | 舊版相容常數 | `config.MIN_N, MAX_N, CAP` | 給 step2／step3 用 | A6 完成、舊流程移除後刪除 | A |
 | MVP 舊流程 | `step1_fetch.py`、`step2_agent.py`、`step3_validate.py` | 舊的 CSV 流程 | B5、A6 改名改寫後刪除 | A、B |
 | Active Share 檢查 | `derive_orders.check_numbers` | 註解「B6 完成後在這裡加入」 | B6（前 15 大、15%） | B |

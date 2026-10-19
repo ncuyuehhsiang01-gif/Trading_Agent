@@ -211,7 +211,16 @@ A 換算股數需要 T-1 收盤價時，仍依序使用官方價量 → DataPack
 derive_orders(decisions, state, prev_close) -> list[dict]
 project(state, orders, prev_close) -> dict
 check_numbers(dplan, state, prev_close) -> list[str]
+
+# active_share.py（B6，P-A11）
+active_share(weights) -> tuple[float, str]       # (對 30 檔主動型 ETF 的最小 Active Share, 該 ETF 代號)
+active_share_all(weights) -> dict[str, float]    # 每檔 ETF 的 Active Share
+check(weights) -> list[str]                      # 低於官方門檻 15% 時回傳錯誤訊息
 ```
+
+- `weights`：`{代號: 占淨值權重}`，例如 `project(state, orders, prev_close)["weights"]`；兩邊各取前 15 大（`config.ACTIVE_SHARE_TOP_N`），公式 ½ × Σ\|W 本隊 − W ETF\|。
+- 權重口徑 `config.ACTIVE_SHARE_RENORMALIZE = False`（占淨值，較嚴；待官方確認）。ETF 持股來自 `data/etf_holdings/`（MoneyDJ 月資料，`active_share.py --update`）；沒有持股資料時 `check_numbers` 第 8 項略過（`config.ACTIVE_SHARE_CHECK`）。
+- 內部門檻（A 的配置預檢用 20%）由 A 端判斷，B 的 `check` 只用官方 15%（B-N18）。
 
 - `state`：介面 ③；`prev_close`：`{代號: T-1 收盤價}`，取自介面 ②。
 
@@ -244,7 +253,7 @@ check_numbers(dplan, state, prev_close) -> list[str]
 5. posture：`increase` → net_flow > 0；`reduce` → net_flow < 0；`hold` → |net_flow| ≤ 2% nav
 6. 委託後現金比落在 `target_cash_pct_range` 內，且下限 ≤ 上限
 7. funding_for：拿掉所有標記 funding_for 的賣出後，現金比必須低於宣告下限
-8. Active Share：前 15 大持股對各主動型 ETF 前 15 大，不得低於 15%（`config.ACTIVE_SHARE_MIN`、`ACTIVE_SHARE_TOP_N`；B6 完成後加入）
+8. Active Share：前 15 大持股對各主動型 ETF 前 15 大，不得低於 15%（`config.ACTIVE_SHARE_MIN`、`ACTIVE_SHARE_TOP_N`；B6 已接上；沒有 ETF 持股資料時略過）
 
 B3 另外檢查（B-N3）：action 與持股相符（BUY 只能新建倉、ADD 要加碼、TRIM 保留部位、SELL_ALL 權重為 0）、
 BUY／ADD 必須在 150 檔內、funding_for 只能標在 TRIM／SELL_ALL 且指向同日 BUY／ADD。
@@ -281,7 +290,7 @@ trade_date,file,sha256,kind,generated_at,submitted_at,status
 - `kind`：產生這份 D-Plan 的決策來源（`llm`、`scoring`、`fallback`）。
 - `status`：`generated` → `submitted` → `accepted`／`warned`／`rejected`；產生時由 A 寫入，提交與結果由提交步驟或輪值人更新。
 - 每次產出（含清晨重算後同檔名重新產出）都附加一列；同一個 `file` 有多列時以最後一列為準。清晨重算股數不變時不新增列。
-- 帳務以 DataPack 的 `prev_day_orders` 判斷前日是否成交；⑤ 只作為本隊的提交紀錄。⑤ 上線前，`ledger` 暫讀 `output/*_<日期>.json` 的 orders。
+- 帳務以 DataPack 的 `prev_day_orders` 判斷前日是否成交；⑤ 只作為本隊的提交紀錄。自算帳務的委託：`ledger.load_submitted_orders(d)` 讀 ⑤ 中 d 日最後一列非 `rejected` 的檔案，沒有紀錄才退回 `output/*_<日期>.json`（B-N20）。
 
 ---
 
