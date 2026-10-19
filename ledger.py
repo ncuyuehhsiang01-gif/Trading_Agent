@@ -90,10 +90,20 @@ def load_official(d: date) -> dict[str, dict] | None:
 
 
 def load_submitted_orders(d: date) -> list[dict] | None:
-    """讀 d 日實際提交的 D-Plan 的 orders（output/ 下檔名以 _YYYY-MM-DD.json 結尾，取最新一份）。
+    """讀 d 日實際提交的 D-Plan 的 orders。
 
-    TODO（P-A1）：介面 ⑤ logs/submissions.csv 上線後，改讀「最後一筆已提交」的檔案。
+    優先讀介面 ⑤ logs/submissions.csv：d 日最後一列狀態不是 rejected 的檔案（A-N16）；
+    ⑤ 不存在或沒有 d 日的紀錄時，退回讀 output/ 下檔名以 _YYYY-MM-DD.json 結尾的最新一份。
     """
+    sub = _p(config.SUBMISSIONS_PATH)
+    if sub.exists():
+        with open(sub, encoding="utf-8-sig", newline="") as f:
+            rows = [r for r in csv.DictReader(f)
+                    if r.get("trade_date") == _d(d).isoformat() and r.get("status") != "rejected"]
+        for r in reversed(rows):
+            p = _p(r["file"])
+            if p.exists():
+                return load_json(p).get("orders", [])
     files = sorted(_p(config.OUTPUT_DIR).glob(f"*_{_d(d).isoformat()}.json"), key=lambda p: p.stat().st_mtime)
     if not files:
         return None
