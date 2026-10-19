@@ -41,7 +41,7 @@ AI CUP 2026 玉山人工智慧公開挑戰賽「Agent 基金經理人」參賽�
 | A3 規則型保底 Agent | A | `fallback_agent.py` | ✅ 10/16 |
 | B5 特徵表 150 檔 | B | `features.py`（原 `step1_fetch.py`） | ✅ 10/16 |
 | A4 每日一鍵流程 | A | `run_all.py` | ✅ 10/16（**M2**） |
-| A5 候選股與事實層 | A | `observations.py` | 🔲 |
+| A5 事實層（observations、sources） | A | `observations.py` | ✅ 10/16 |
 | A6 LLM 證據鏈與退回重寫 | A | `agent_llm.py`（原 `step2_agent.py`）、`llm.py` | 🔲（M3） |
 | B6 Active Share | B | `active_share.py` | 🔲（M3） |
 | A7 ETF 說明文件 | A | `etf_doc.py` | 🔲 |
@@ -137,6 +137,7 @@ Trading_Agent/
 ├── features.py             # B5 特徵表（yfinance 日線 → 技術指標）
 ├── fallback_agent.py       # A3 保底 Agent（第一天等權重、之後全數續抱並做合規修正）
 ├── run_all.py              # A4 每日一鍵執行（決策來源清單、提交紀錄、清晨重算）
+├── observations.py         # A5 事實層：價格、持股、官方價量、技術指標 → sources 與 observations
 ├── llm.py                  # LLM 呼叫（Gemini）
 │
 ├── step1_fetch.py          # ⚠ MVP 舊流程：yfinance 特徵（B5 改為 features.py）
@@ -304,6 +305,7 @@ pytest tests/test_m1.py -v      # 只跑 M1 驗證器整合檢查
 | `test_dplan_check.py` | schema、ID 連號、引用存在、持股覆蓋、檔名 |
 | `test_ledger.py` | DataPack → 帳務狀態、自算帳務與核對、超限天數、連續 3 天記帳 |
 | `test_fallback_agent.py` | 保底 Agent：第一天等權重、續抱、超限減碼、檔數不足補買、現金過高加碼，全部通過完整檢查 |
+| `test_observations.py` | 事實層：每檔持股都有事實、N/A 不寫入、名額與保留、來源對應、組成 D-Plan 0 錯誤 |
 | `test_run_all.py` | **M2**：第一天與第二天端到端；決策來源清單與退回重寫；DataPack 未就緒、帳務失敗；收盤價來源順序；清晨重算 |
 | `test_m1.py` | **M1**：補齊版正例 0 則錯誤；官方正例只剩持股覆蓋；官方反例抓到孤兒決策、股數不符、宣告矛盾、現金不在區間 |
 | `test_release_ready.py` | 上線前檢查（平常略過，見第 11 節） |
@@ -360,7 +362,7 @@ $env:RELEASE_CHECK = "1"; pytest tests/test_release_ready.py -v; Remove-Item Env
 
 | 項目 | 位置 | 目前的暫時值 | 何時處理 | 負責 |
 | --- | --- | --- | --- | --- |
-| 隊伍代號 | `config.TEAM_ID` | `TEAM_000` | 報名後（10/19 前）填主辦方配發的代號 | A |
+| ~~隊伍代號~~ | `config.TEAM_ID` | ✅ 已填 `TEAM_11624`（10/19） | — | A |
 | 舊版相容常數 | `config.MIN_N, MAX_N, CAP` | 給 step2／step3 用 | A6 完成、舊流程移除後刪除 | A |
 | MVP 舊流程 | `step1_fetch.py`、`step2_agent.py`、`step3_validate.py` | 舊的 CSV 流程 | B5、A6 改名改寫後刪除 | A、B |
 | Active Share 檢查 | `derive_orders.check_numbers` | 註解「B6 完成後在這裡加入」 | B6（前 15 大、15%） | B |
