@@ -16,9 +16,11 @@
     上市 三大法人 TWSE T86（可指定日期 → 可回補 20 日）
     上市 外資持股 TWSE MI_QFIIS（可指定日期；公布較晚，抓不到時沿用最近一天）
     上櫃 三大法人 TPEx OpenAPI tpex_3insti_daily_trading（只有最新一天 → 每天收集）
+         ＋ TPEx 網站「三大法人買賣明細」依日期查詢（P-A16，回補缺的上櫃日；網址在 config.TPEX_3INSTI_HIST_URLS）
 
 用法：python chips.py [--date YYYY-MM-DD]          計算並自動回補缺的上市日資料
       python chips.py --probe                       印出 TPEx API 的欄位名稱（欄位對不上時給 Claude 看）
+      python chips.py --probe-hist YYYY-MM-DD       測試上櫃依日期查詢（P-A16）的每個網址
 """
 from __future__ import annotations
 
@@ -128,6 +130,73 @@ def parse_tpex_3insti(records: list[dict]) -> tuple[date | None, dict[str, dict]
     return d, out
 
 
+# 上櫃三大法人買賣明細（網站版，依日期）的標準 24 欄：
+# 代號、名稱、外資及陸資(不含外資自營商) 買/賣/超、外資自營商 買/賣/超、外資及陸資 買/賣/超、
+# 投信 買/賣/超、自營商(自行買賣) 買/賣/超、自營商(避險) 買/賣/超、自營商 買/賣/超、三大法人買賣超合計
+TPEX_HIST_POS = {"code": 0, "foreign_net": 4, "trust_net": 13, "dealer_net": 22}
+
+
+def tpex_hist_urls(x: date) -> list[str]:
+    slash, roc = x.strftime("%Y/%m/%d"), f"{x.year - 1911}/{x.month:02d}/{x.day:02d}"
+    return [u.format(slash=slash, roc=roc, yyyymmdd=x.strftime("%Y%m%d")) for u in config.TPEX_3INSTI_HIST_URLS]
+
+
+def parse_tpex_hist(js: dict, x: date) -> dict[str, dict]:
+    """TPEx 網站版「三大法人買賣明細」（新版 tables[0] 或舊版 aaData）→ {代號: {...}}。
+
+    回應中的日期不是 x（例如查不到時回最新一天）→ ValueError；當天沒有資料（休市）→ 空 dict。
+    """
+    if not isinstance(js, dict):
+        raise ValueError(f"回應不是 JSON 物件：{str(js)[:200]}")
+    fields, data = None, None
+    tables = js.get("tables")
+    if isinstance(tables, list) and tables:
+        fields, data = tables[0].get("fields"), tables[0].get("data")
+    if data is None:
+        data = js.get("aaData")
+    if data is None:
+        raise ValueError(f"找不到資料表（keys = {list(js.keys())}），請執行 python chips.py --probe-hist 回報")
+    raw_date = js.get("date") or js.get("reportDate") or (tables[0].get("date") if tables else None)
+    if raw_date:
+        got = _parse_any_date(str(raw_date))
+        if got and got != x:
+            raise ValueError(f"回應日期是 {got}，不是要查的 {x}")
+    if not data:
+        return {}
+    pos = dict(TPEX_HIST_POS)
+    if fields and len(fields) == len(data[0]):
+        f = [str(k).replace(" ", "") for k in fields]
+        def find(*must, exclude=()):
+            hits = [i for i, k in enumerate(f) if all(m in k for m in must) and not any(e in k for e in exclude)]
+            return hits[0] if len(hits) == 1 else None
+        found = {"code": find("代號"),
+                 "foreign_net": find("外資", "不含", "買賣超"),
+                 "trust_net": find("投信", "買賣超"),
+                 "dealer_net": find("自營商", "買賣超", exclude=("外資", "自行", "避險"))}
+        if all(v is not None for v in found.values()):
+            pos = found
+    if len(data[0]) < 24 and pos == TPEX_HIST_POS:
+        raise ValueError(f"上櫃依日期查詢的欄數 {len(data[0])} 不是 24，請執行 python chips.py --probe-hist 回報")
+    out = {}
+    for row in data:
+        code = str(row[pos["code"]]).strip()
+        if code:
+            out[code] = {k: _num(row[pos[k]]) for k in ("foreign_net", "trust_net", "dealer_net")}
+    return out
+
+
+def _parse_any_date(s: str) -> date | None:
+    digits = "".join(ch for ch in s if ch.isdigit())
+    if len(digits) == 8:
+        try:
+            return date(int(digits[:4]), int(digits[4:6]), int(digits[6:]))
+        except ValueError:
+            return None
+    if len(digits) == 7:
+        return do.roc_to_date(digits)
+    return None
+
+
 def aggregate(d: date, universe: list[dict], days: list[date], daily: dict[date, dict[str, dict]],
               volume: dict[str, dict[date, float]] | None = None) -> list[dict]:
     """把每日籌碼彙總成 5／20 日。days：d（含）以前的 20 個交易日（舊到新）。"""
@@ -218,6 +287,19 @@ def collect_tpex_latest(universe: list[dict]) -> tuple[date | None, dict[str, di
     return d, {c: {**v, "foreign_hold_pct": None} for c, v in data.items() if c in codes}
 
 
+def collect_tpex_day(x: date, universe: list[dict]) -> tuple[str, dict[str, dict]]:
+    """依日期抓 x 日上櫃三大法人（P-A16）；依序試 config.TPEX_3INSTI_HIST_URLS，回傳 (網址, 資料)。"""
+    codes = {u["code"] for u in universe if u["market"] == "上櫃"}
+    errs = []
+    for url in tpex_hist_urls(x):
+        try:
+            data = parse_tpex_hist(do._get_any(url), x)
+            return url, {c: {**v, "foreign_hold_pct": None} for c, v in data.items() if c in codes}
+        except Exception as e:
+            errs.append(f"{url}：{e}")
+    raise RuntimeError("；".join(errs))
+
+
 def download_volume(universe: list[dict], days: list[date]) -> dict[str, dict[date, float]]:
     import pandas as pd
     import yfinance as yf
@@ -251,6 +333,23 @@ def build(d: date, fetch: bool = True, volume: dict | None = None) -> dict:
                     save_daily(tp_date, tp, universe)
         except Exception as e:
             notes.append(f"上櫃三大法人抓取失敗：{e}")
+        otc = [u["code"] for u in universe if u["market"] == "上櫃"]
+        hist_ok = config.TPEX_HIST_BACKFILL
+        n_otc = 0
+        for x in days:
+            if not hist_ok or any(c in load_daily(x) for c in otc):
+                continue
+            try:
+                _, data = collect_tpex_day(x, universe)
+                if data:
+                    save_daily(x, data, universe)
+                    n_otc += 1
+                time.sleep(config.TWSE_RWD_SLEEP)
+            except Exception as e:
+                hist_ok = False          # 第一次就失敗多半是網址或格式問題，不再逐日重試
+                notes.append(f"上櫃三大法人依日期回補失敗（{x}），之後的日期不再嘗試：{e}")
+        if n_otc:
+            notes.append(f"上櫃三大法人依日期回補 {n_otc} 天")
         for x in days:
             have = load_daily(x)
             if any(u["code"] in have for u in universe if u["market"] == "上市"):
@@ -291,7 +390,7 @@ def build(d: date, fetch: bool = True, volume: dict | None = None) -> dict:
              "url": config.TPEX_3INSTI_URL, "content_as_of": as_of, "fetched_at": fetched},
         ], f, ensure_ascii=False, indent=2)
     n_tw = sum(1 for r in rows if r["days_20d"] >= 20)
-    notes.append(f"20 日資料齊全 {n_tw} 檔；上櫃只能從開始收集那天起累積（days_20d 欄位標示實際天數）")
+    notes.append(f"20 日資料齊全 {n_tw} 檔；days_20d 欄位標示每檔實際天數（上櫃依日期回補失敗時只能從開始收集那天累積）")
     return {"ok": not missing, "missing": missing, "files": [str(csv_path), str(src_path)], "notes": notes}
 
 
@@ -301,7 +400,27 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="籌碼資料（B9）")
     ap.add_argument("--date", help="計算日 YYYY-MM-DD；預設為最近一個已收盤交易日")
     ap.add_argument("--probe", action="store_true", help="印出 TPEx 三大法人 API 的欄位名稱與第一筆資料")
+    ap.add_argument("--probe-hist", metavar="YYYY-MM-DD", help="測試上櫃三大法人依日期查詢（P-A16）的每個網址")
     args = ap.parse_args(argv)
+    if args.probe_hist:
+        x = date.fromisoformat(args.probe_hist)
+        for url in tpex_hist_urls(x):
+            print(f"\n{url}")
+            try:
+                js = do._get_any(url)
+                keys = list(js.keys()) if isinstance(js, dict) else type(js).__name__
+                print(f"  回應 keys：{keys}")
+                if isinstance(js, dict) and js.get("tables"):
+                    t = js["tables"][0]
+                    print(f"  fields：{t.get('fields')}")
+                    print(f"  第一列：{(t.get('data') or [None])[0]}")
+                elif isinstance(js, dict) and js.get("aaData") is not None:
+                    print(f"  第一列：{(js.get('aaData') or [None])[0]}")
+                data = parse_tpex_hist(js, x)
+                print(f"  解析成功：{len(data)} 檔；例：{next(iter(data.items()), None)}")
+            except Exception as e:
+                print(f"  失敗：{e}")
+        return 0
     if args.probe:
         recs = do._get_json(config.TPEX_3INSTI_URL)
         print(f"共 {len(recs)} 筆；欄位：{list(recs[0].keys())}")

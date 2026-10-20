@@ -88,3 +88,92 @@ def test_build_offline_writes_files(tmp_path, monkeypatch):
     with open(tmp_path / "chips" / "2026-10-16.csv", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     assert list(rows[0].keys()) == chips.COLUMNS and rows[0]["foreign_net_20d"] == "20"
+
+
+# ---------- P-A16：上櫃三大法人依日期回補 ----------
+
+def _row24(code, f, t, d):
+    r = [code, "名稱"] + ["0"] * 22
+    r[4], r[13], r[22] = f, t, d
+    return r
+
+
+def test_parse_tpex_hist_new_and_old_format():
+    x = date(2026, 10, 16)
+    new = {"date": "20261016", "tables": [{"fields": [f"c{i}" for i in range(24)],
+                                            "data": [_row24("6488", "1,000", "-200", "300")]}]}
+    assert chips.parse_tpex_hist(new, x)["6488"] == {"foreign_net": 1000, "trust_net": -200, "dealer_net": 300}
+    old = {"reportDate": "115/10/16", "aaData": [_row24("6488", "5", "6", "7")]}
+    assert chips.parse_tpex_hist(old, x)["6488"] == {"foreign_net": 5, "trust_net": 6, "dealer_net": 7}
+
+
+def test_parse_tpex_hist_by_field_names():
+    fields = ["代號", "名稱", "外資及陸資(不含外資自營商)-買賣超股數", "投信-買賣超股數", "自營商-買賣超股數"]
+    js = {"date": "20261016", "tables": [{"fields": fields, "data": [["6488", "環球晶", "10", "20", "30"]]}]}
+    assert chips.parse_tpex_hist(js, date(2026, 10, 16))["6488"] == {"foreign_net": 10, "trust_net": 20, "dealer_net": 30}
+
+
+def test_parse_tpex_hist_wrong_date_or_shape():
+    with pytest.raises(ValueError, match="不是要查的"):
+        chips.parse_tpex_hist({"date": "20261015", "tables": [{"data": [_row24("6488", "1", "1", "1")]}]}, date(2026, 10, 16))
+    with pytest.raises(ValueError, match="probe-hist"):
+        chips.parse_tpex_hist({"date": "20261016", "tables": [{"data": [["6488", "x", "1"]]}]}, date(2026, 10, 16))
+    assert chips.parse_tpex_hist({"date": "20261016", "tables": [{"data": []}]}, date(2026, 10, 16)) == {}
+
+
+def test_tpex_hist_urls():
+    urls = chips.tpex_hist_urls(date(2026, 10, 16))
+    assert "date=2026/10/16" in urls[0] and "d=115/10/16" in urls[1]
+
+
+def test_build_backfills_otc_by_date(tmp_path, monkeypatch):
+    uni = tmp_path / "universe.csv"
+    uni.write_text("code,name,market,list_order\n2317,,上市,1\n6488,,上櫃,2\n", encoding="utf-8")
+    monkeypatch.setattr(config, "UNIVERSE_PATH", str(uni))
+    monkeypatch.setattr(config, "CHIPS_DIR", str(tmp_path / "chips"))
+    monkeypatch.setattr(config, "TWSE_RWD_SLEEP", 0)
+    from trade_calendar import trade_dates_between
+    d = date(2026, 10, 16)
+    days = trade_dates_between(date(2026, 9, 1), d)[-20:]
+    universe = chips.load_universe()
+    for x in days:     # 上市已收齊 → 不會去抓 T86
+        chips.save_daily(x, {"2317": {"foreign_net": 1, "trust_net": 2, "dealer_net": 3, "foreign_hold_pct": 0.5}}, universe)
+    monkeypatch.setattr(chips, "collect_tpex_latest", lambda u: (d, {}))
+    calls = []
+
+    def fake_get_any(url):
+        calls.append(url)
+        x = date.fromisoformat(url.split("date=")[1][:10].replace("/", "-"))
+        return {"date": x.strftime("%Y%m%d"), "tables": [{"data": [_row24("6488", "10", "20", "30")]}]}
+
+    monkeypatch.setattr(chips.do, "_get_any", fake_get_any)
+    res = chips.build(d, fetch=True, volume={})
+    assert res["missing"] == [] and len(calls) == 20
+    with open(tmp_path / "chips" / "2026-10-16.csv", encoding="utf-8") as f:
+        rows = {r["code"]: r for r in csv.DictReader(f)}
+    assert rows["6488"]["foreign_net_20d"] == "200" and rows["6488"]["days_20d"] == "20"
+    assert rows["2317"]["foreign_net_20d"] == "20"            # 上市資料保留
+    assert any("回補 20 天" in n for n in res["notes"])
+
+
+def test_build_otc_backfill_failure_stops_early(tmp_path, monkeypatch):
+    uni = tmp_path / "universe.csv"
+    uni.write_text("code,name,market,list_order\n2317,,上市,1\n6488,,上櫃,2\n", encoding="utf-8")
+    monkeypatch.setattr(config, "UNIVERSE_PATH", str(uni))
+    monkeypatch.setattr(config, "CHIPS_DIR", str(tmp_path / "chips"))
+    from trade_calendar import trade_dates_between
+    d = date(2026, 10, 16)
+    universe = chips.load_universe()
+    for x in trade_dates_between(date(2026, 9, 1), d)[-20:]:
+        chips.save_daily(x, {"2317": {"foreign_net": 1, "trust_net": 2, "dealer_net": 3, "foreign_hold_pct": 0.5}}, universe)
+    monkeypatch.setattr(chips, "collect_tpex_latest", lambda u: (d, {}))
+    calls = []
+
+    def boom(url):
+        calls.append(url)
+        raise RuntimeError("HTTP 404")
+
+    monkeypatch.setattr(chips.do, "_get_any", boom)
+    res = chips.build(d, fetch=True, volume={})
+    assert len(calls) == len(config.TPEX_3INSTI_HIST_URLS)        # 第一天失敗就停
+    assert res["missing"] == ["6488"] and any("不再嘗試" in n for n in res["notes"])
