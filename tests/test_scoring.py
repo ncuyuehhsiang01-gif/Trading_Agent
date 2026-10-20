@@ -229,6 +229,16 @@ def test_eligibility():
     assert any("MOPS" in f for f in sc.eligibility(row(), D, True, 50.0, None, "x", P))
 
 
+def test_news_files_after_d_are_read(tmp_path, monkeypatch):
+    """10/20 的評分在 10/21 凌晨跑時，新聞檔名是 10/21（抓取日），也要讀到。"""
+    import config
+    monkeypatch.setattr(config, "NEWS_DIR", str(tmp_path))
+    (tmp_path / "2026-10-21.jsonl").write_text('{"source": "mops", "title": "x"}\n', encoding="utf-8")
+    (tmp_path / "2026-10-26.jsonl").write_text('{"source": "mops", "title": "too late"}\n', encoding="utf-8")
+    items = sc.load_news_items(D)
+    assert [it["title"] for it in items] == ["x"]
+
+
 def test_mops_keywords_within_window():
     items = [{"source": "mops", "published_at": "2026-10-19T17:00:00+08:00", "title": "A 公司：公告停工", "codes": ["A"]},
              {"source": "mops", "published_at": "2026-10-01T17:00:00+08:00", "title": "B 公司：違約", "codes": ["B"]},

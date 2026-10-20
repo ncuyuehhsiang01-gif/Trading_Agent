@@ -198,11 +198,15 @@ def load_official_volume(d: date) -> dict[str, float | None]:
     return {c: _num(r.get("trade_volume")) for c, r in _read_csv_by_code(p).items()}
 
 
-def load_news_items(d: date, days: int = 7) -> list[dict]:
-    """最近幾個日曆日的新聞檔（data/news/YYYY-MM-DD.jsonl）；沒有檔案時回傳空 list。"""
+def load_news_items(d: date, days: int = 7, ahead: int = 4) -> list[dict]:
+    """d 前 days 天到 d 後 ahead 天的新聞檔（data/news/YYYY-MM-DD.jsonl，檔名 = 抓取日）。
+
+    晚上版在 d 當晚或隔天凌晨執行，當時的新聞檔名是 d 或 d 之後的日期，所以要往後多讀幾天；
+    要不要計入由各則的 published_at 決定。沒有檔案時回傳空 list。
+    """
     from datetime import timedelta
     out = []
-    for i in range(days):
+    for i in range(-ahead, days):
         p = _p(config.NEWS_DIR) / f"{(d - timedelta(days=i)).isoformat()}.jsonl"
         if not p.exists():
             continue
@@ -309,7 +313,7 @@ def score_regime(market: dict, P: Params) -> dict:
         label = "risk_off"
     else:
         label = "neutral"
-    notes = [] if market else ["沒有市場層資料，regime 視為 neutral"]
+    notes = []
     return {"label": label, "score": _r(score, 1), "parts": parts, "us_ret_1d": _r(us, 4),
             "taiex_ret_5d": _num(market.get("taiex_ret_5d")), "taiex_ret_20d": _num(market.get("taiex_ret_20d")),
             "notes": notes}
