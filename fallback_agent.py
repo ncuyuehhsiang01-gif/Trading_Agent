@@ -3,11 +3,15 @@
 LLM 與評分引擎都失敗、驗證重寫仍不通過，或資料不足時，用這個 Agent 交出一份合規的 D-Plan。
 
 規則
-- 第一天（持股為空）：依 universe.csv 順序（官方清單，依市值排序）取前 FALLBACK_N_DAY1 檔
-  有 T-1 收盤價、且換算後至少一張的股票，等權重 BUY，保留約 FALLBACK_CASH_TARGET 現金。
+- 第一天（持股為空）：從 AI 供應鏈 103 檔（industry_map.csv）中，依 universe.csv 順序（官方清單，依市值排序）
+  取前 FALLBACK_N_DAY1 檔有 T-1 收盤價、且換算後至少一張的股票，等權重 BUY（A3'）。
+  買進預算 = min(現金 × (1 − c), 現金 − 淨值 × c)，c = FALLBACK_CASH_TARGET_DAY1（6%，選股設計 B7）。
+  103 檔可買的不足時，才依清單順序用其他標的池股票補足（記在 notes）。
+  Active Share 預檢（P-A11）：與主動型 ETF 的最小 Active Share 低於 ACTIVE_SHARE_INTERNAL_MIN（20%）時，
+  把與該 ETF 重疊最大的入選股換成下一順位、不在該 ETF 前 15 大的候選，最多 FALLBACK_AS_MAX_SWAPS 次。
 - 之後：全數續抱，只做三種合規修正
   1. 權重超過個股上限、且連續超限天數達 FALLBACK_TRIM_AT_OVERWEIGHT_DAYS（官方寬限 5 日）→ TRIM 到上限減緩衝
-  2. 持股少於 20 檔 → 依清單順序 BUY 補足
+  2. 持股少於 20 檔 → 103 檔優先、依清單順序 BUY 補足
   3. 委託後現金高於 FALLBACK_CASH_REPAIR_ABOVE → 對未達上限的持股平均 ADD，回到約 FALLBACK_CASH_TARGET
 - posture 與現金區間由委託後試算（derive_orders.project）反推，一定與委託一致；不使用 funding_for。
 
@@ -29,6 +33,7 @@ import math
 from datetime import date
 from pathlib import Path
 
+import active_share as asx
 import config
 import derive_orders as dor
 
@@ -46,6 +51,29 @@ def load_universe(path: str = config.UNIVERSE_PATH) -> list[dict]:
     p = p if p.is_absolute() else _ROOT / p
     with open(p, encoding="utf-8-sig", newline="") as f:
         return [{k: (v or "").strip() for k, v in r.items()} for r in csv.DictReader(f)]
+
+
+def load_industry_map(path: str | None = None) -> dict[str, dict]:
+    """AI 供應鏈 103 檔（code, name, market, parent_industry, sub_industry）；檔案不存在時回傳空 dict。"""
+    p = Path(path or config.INDUSTRY_MAP_PATH)
+    p = p if p.is_absolute() else _ROOT / p
+    if not p.exists():
+        return {}
+    with open(p, encoding="utf-8-sig", newline="") as f:
+        return {r["code"].strip(): {k: (v or "").strip() for k, v in r.items()} for r in csv.DictReader(f)}
+
+
+def candidate_order(universe: list[dict], industry_map: dict[str, dict]) -> list[str]:
+    """候選順序：先 industry_map 內的股票，再其他標的池股票；兩段都依官方清單順序。"""
+    codes = [r["code"] for r in universe]
+    return [c for c in codes if c in industry_map] + [c for c in codes if c not in industry_map]
+
+
+def _load_etf_holdings() -> dict[str, dict[str, float]]:
+    try:
+        return asx.load_holdings()
+    except Exception:
+        return {}
 
 
 def _pct(x: float) -> str:
@@ -124,7 +152,9 @@ def build_fallback(trade_date: date,
                    state: dict,
                    prev_close: dict[str, float],
                    official_sources: list[dict],
-                   price_source: dict[str, int] | None = None) -> dict:
+                   price_source: dict[str, int] | None = None,
+                   industry_map: dict[str, dict] | None = None,
+                   etf_holdings: dict[str, dict[str, float]] | None = None) -> dict:
     """依保底規則產生 D-Plan 的各層（不含 orders），格式見模組說明。
 
     - state：介面 ③（nav、cash、holdings，選填 overweight_days）
@@ -132,6 +162,8 @@ def build_fallback(trade_date: date,
     - official_sources：價格的來源資訊（介面 ② 的 *.sources.json，或 A4 改用 DataPack／yfinance 時的來源），至少一筆
     - price_source：選填，{代號: official_sources 的索引}，指定每檔價格引用哪一筆來源；
       沒有指定的股票依市場引用 twse／tpex 來源
+    - industry_map：選填，預設讀 config.INDUSTRY_MAP_PATH（測試可傳入）
+    - etf_holdings：選填，主動型 ETF 前 15 大持股（active_share.load_holdings 的格式）；預設讀 data/etf_holdings/
     資料不足以產生合規計畫時 raise ValueError，訊息說明缺什麼。
     """
     if not official_sources:
@@ -144,6 +176,9 @@ def build_fallback(trade_date: date,
 
     universe = load_universe()
     uni_map = {r["code"]: r for r in universe}
+    imap = load_industry_map() if industry_map is None else industry_map
+    order = candidate_order(universe, imap)
+    etf = _load_etf_holdings() if etf_holdings is None else etf_holdings
     sources = copy.deepcopy(official_sources)
     for i, s in enumerate(sources, start=1):
         s["source_id"] = f"src_{s.get('authority', 'x')}_{i}"
@@ -165,12 +200,14 @@ def build_fallback(trade_date: date,
                        "cash": cash, "cash_pct": round(cash / nav, 6)}, facts.all_ids)
 
     if not holdings:
-        mode, decisions, inferences, notes = "day1", *_day1(universe, prev_close, nav, facts, o_mkt, o_port)
+        mode, decisions, inferences, notes = "day1", *_day1(order, imap, etf, state, prev_close, nav,
+                                                             facts, o_mkt, o_port)
     else:
-        mode, decisions, inferences, notes = "hold", *_hold(universe, state, holdings, prev_close, nav, facts, o_port)
+        mode, decisions, inferences, notes = "hold", *_hold(order, state, holdings, prev_close, nav, facts, o_port)
 
     decisions, dropped = _drop_zero_change(decisions, holdings, prev_close, nav)
     notes += dropped
+    notes.append(_active_share_note(mode, decisions, state, prev_close, etf))
     decided = {d["ticker"] for d in decisions}
 
     no_trade, i_hold = [], None
@@ -199,47 +236,132 @@ def build_fallback(trade_date: date,
 # 第一天：等權重建倉
 # ----------------------------------------------------------------------
 
-def _day1(universe, prev_close, nav, facts, o_mkt, o_port):
+def _day1(order, imap, etf_holdings, state, prev_close, nav, facts, o_mkt, o_port):
     n = config.FALLBACK_N_DAY1
-    w = min((1 - config.FALLBACK_CASH_TARGET) / n, config.WEIGHT_CAP_DEFAULT - config.FALLBACK_TRIM_BUFFER)
+    c_t = config.FALLBACK_CASH_TARGET_DAY1
+    cash = float(state["cash"])
+    budget = max(0.0, min(cash * (1 - c_t), cash - nav * c_t))
+    w = min(budget / nav / n, config.WEIGHT_CAP_DEFAULT - config.FALLBACK_TRIM_BUFFER)
     w = math.floor(w * 1e6) / 1e6
-    picked, skipped = [], []
-    for r in universe:
-        c = r["code"]
+    eligible, skipped = [], []
+    for c in order:
         close = prev_close.get(c)
         if not close:
             continue
         if dor.target_shares(w, nav, close) == 0:
-            skipped.append(c)
+            if len(eligible) < n:
+                skipped.append(c)
             continue
-        picked.append(c)
-        if len(picked) == n:
-            break
+        eligible.append(c)
+    picked = eligible[:n]
     if len(picked) < config.MIN_HOLDINGS:
         raise ValueError(f"第一天只找到 {len(picked)} 檔有收盤價且至少一張的股票，少於 {config.MIN_HOLDINGS} 檔")
+    picked, swapped, notes_as = _active_share_swaps(picked, eligible, w, nav, prev_close, etf_holdings)
+    tw, n_topup = _top_up_lots(picked, w, budget, nav, prev_close)
 
+    in_map = [c for c in eligible if c in imap]
     decisions, inferences = [], []
-    for rank, c in enumerate(picked, start=1):
+    for c in picked:
         o = facts.stock(c, prev_close[c], nav)
+        sub = imap.get(c, {}).get("sub_industry")
+        if c in swapped:
+            why = f"Active Share 預檢時替換 {swapped[c]} 的下一順位候選"
+        elif c in imap:
+            why = f"103 檔中依官方標的池順序（市值排序）可買的第 {in_map.index(c) + 1} 檔"
+        else:
+            why = "103 檔可買的股票不足，依官方標的池順序補入"
         i_id = f"I_{c}"
         inferences.append({
             "inf_id": i_id, "premise_refs": [o, o_mkt, o_port],
-            "logic": f"保底規則（第一天）：依官方標的池順序（市值排序）取前 {len(picked)} 檔有收盤價且至少一張的股票等權重建倉；"
-                     f"{c} 為第 {rank} 檔，等權重 {_pct(w)}，低於個股上限 {_pct(config.weight_cap(c))}",
-            "conclusion": f"新建 {c} 至 {_pct(w)}", "counter_evidence": None})
-        decisions.append({"decision_id": f"D_{c}", "ticker": c, "action": "BUY", "target_weight": w,
-                          "inference_refs": [i_id], "risk_check": f"等權重 {_pct(w)} ≤ 上限 {_pct(config.weight_cap(c))}"})
-    notes = [f"第一天等權重 {len(picked)} 檔、每檔 {_pct(w)}"]
+            "logic": f"保底規則（第一天）：從 AI 供應鏈 103 檔中，依官方標的池順序取前 {len(picked)} 檔有收盤價且至少一張的股票"
+                     f"等權重建倉，保留約 {_pct(c_t)} 現金；{c}{f'（{sub}）' if sub else ''}為{why}，"
+                     f"目標權重 {_pct(w)}，以整張換算後為 {_pct(tw[c])}，低於個股上限 {_pct(config.weight_cap(c))}",
+            "conclusion": f"新建 {c} 至 {_pct(tw[c])}", "counter_evidence": None})
+        decisions.append({"decision_id": f"D_{c}", "ticker": c, "action": "BUY", "target_weight": tw[c],
+                          "inference_refs": [i_id],
+                          "risk_check": f"權重 {_pct(tw[c])} ≤ 上限 {_pct(config.weight_cap(c))}"})
+    notes = [f"第一天等權重 {len(picked)} 檔、每檔目標 {_pct(w)}（目標現金 {_pct(c_t)}）；"
+             f"整張取整後剩餘的預算再補 {n_topup} 張"]
+    outside = [c for c in picked if c not in imap]
+    if outside:
+        notes.append(f"103 檔中可買的只有 {len(picked) - len(outside)} 檔，另依標的池順序補入：{', '.join(outside)}")
     if skipped:
         notes.append(f"一張超過目標權重而略過：{', '.join(skipped)}")
-    return decisions, inferences, notes
+    return decisions, inferences, notes + notes_as
+
+
+def _top_up_lots(picked, w, budget, nav, prev_close):
+    """整張取整（無條件捨去）後剩下的預算，一次補一張給目前權重最低的股票，直到預算不夠或達到上限。
+
+    高價股一張占淨值比例大，只捨去會讓現金比目標多出好幾個百分點（10/20 實價試算：8.7% vs 目標 6%）。
+    回傳（{代號: target_weight}, 補了幾張）；target_weight 取「股數 + 半張」的權重，官方公式換算後剛好是該股數。
+    """
+    lot = config.LOT_SIZE
+    cap = config.WEIGHT_CAP_DEFAULT - config.FALLBACK_TRIM_BUFFER
+    lots = {c: dor.target_shares(w, nav, prev_close[c]) // lot for c in picked}
+    value = {c: lot * prev_close[c] for c in picked}
+    left = budget - sum(lots[c] * value[c] for c in picked)
+    n = 0
+    while True:
+        ok = [c for c in picked if value[c] <= left and (lots[c] + 1) * value[c] / nav <= cap]
+        if not ok:
+            break
+        c = min(ok, key=lambda x: (lots[x] * value[x], picked.index(x)))
+        lots[c] += 1
+        left -= value[c]
+        n += 1
+    return {c: round((lots[c] + 0.5) * value[c] / nav, 6) for c in picked}, n
+
+
+def _active_share_swaps(picked, eligible, w, nav, prev_close, etf_holdings):
+    """第一天 Active Share 預檢：低於內部門檻時，把與對照 ETF 重疊最大的入選股換成下一順位、不在該 ETF 前 15 大的候選。
+
+    回傳（入選股, {換入: 換出}, notes）。沒有 ETF 持股資料時不做。
+    """
+    picked, swapped, notes = list(picked), {}, []
+    if not etf_holdings:
+        return picked, swapped, notes
+    for _ in range(config.FALLBACK_AS_MAX_SWAPS):
+        weights = {c: dor.target_shares(w, nav, prev_close[c]) * prev_close[c] / nav for c in picked}
+        v, etf = asx.active_share(weights, etf_holdings)
+        if v is None or v >= config.ACTIVE_SHARE_INTERNAL_MIN:
+            break
+        h = etf_holdings.get(etf, {})
+        out = max(picked, key=lambda c: (h.get(c, 0.0), -picked.index(c)))
+        repl = next((c for c in eligible if c not in picked and h.get(c, 0.0) <= 0), None)
+        if h.get(out, 0.0) <= 0 or repl is None:
+            notes.append(f"Active Share 預檢：與 {etf} 只有 {_pct(v)}，低於內部門檻 "
+                         f"{_pct(config.ACTIVE_SHARE_INTERNAL_MIN)}，但已沒有可替換的候選")
+            break
+        picked[picked.index(out)] = repl
+        swapped[repl] = swapped.pop(out, out)
+        notes.append(f"Active Share 預檢：與 {etf} 只有 {_pct(v)}（內部門檻 {_pct(config.ACTIVE_SHARE_INTERNAL_MIN)}），"
+                     f"把重疊最大的 {out} 換成 {repl}")
+    return picked, swapped, notes
+
+
+def _active_share_note(mode, decisions, state, prev_close, etf_holdings) -> str:
+    """委託後試算權重的 Active Share（P-A11：active_share(project(...)["weights"])），寫進 notes 供 run_history 查看。"""
+    skip = "Active Share 預檢：沒有主動型 ETF 持股資料（data/etf_holdings/），略過；請執行 python active_share.py --update"
+    if not etf_holdings:
+        return skip
+    p = dor.project(state, dor.derive_orders(decisions, state, prev_close), prev_close)
+    v, etf = asx.active_share(p["weights"], etf_holdings)
+    if v is None:
+        return skip
+    msg = f"Active Share 預檢：委託後與主動型 ETF 的最小值 {_pct(v)}（{etf}）"
+    if v < config.ACTIVE_SHARE_INTERNAL_MIN:
+        msg += f"，低於內部門檻 {_pct(config.ACTIVE_SHARE_INTERNAL_MIN)}"
+        if mode == "hold":
+            msg += "（保底版續抱不調整；評分引擎版會處理）"
+    return msg
 
 
 # ----------------------------------------------------------------------
 # 之後：全數續抱＋合規修正
 # ----------------------------------------------------------------------
 
-def _hold(universe, state, holdings, prev_close, nav, facts, o_port):
+def _hold(order, state, holdings, prev_close, nav, facts, o_port):
     decisions, inferences, notes = [], [], []
     weights = _weights(holdings, prev_close, nav)
     over_days = state.get("overweight_days")
@@ -274,8 +396,7 @@ def _hold(universe, state, holdings, prev_close, nav, facts, o_port):
         w = min(avg_w, free / n_short, config.WEIGHT_CAP_DEFAULT - buffer)
         w = math.floor(w * 1e6) / 1e6
         added = 0
-        for r in universe:
-            c = r["code"]
+        for c in order:
             if added == n_short:
                 break
             if c in holdings or not prev_close.get(c) or w <= 0 or dor.target_shares(w, nav, prev_close[c]) == 0:
@@ -284,7 +405,8 @@ def _hold(universe, state, holdings, prev_close, nav, facts, o_port):
             i_id = f"I_fill_{c}"
             inferences.append({
                 "inf_id": i_id, "premise_refs": [o, o_port],
-                "logic": f"持股僅 {len(holdings)} 檔，少於下限 {config.MIN_HOLDINGS} 檔；依保底規則按官方標的池順序補入 "
+                "logic": f"持股僅 {len(holdings)} 檔，少於下限 {config.MIN_HOLDINGS} 檔；依保底規則以 AI 供應鏈 103 檔優先、"
+                         f"按官方標的池順序補入 "
                          f"{c}，權重 {_pct(w)}（現有持股平均權重與可用現金取小）",
                 "conclusion": f"新建 {c} 至 {_pct(w)}", "counter_evidence": None})
             decisions.append({"decision_id": f"D_fill_{c}", "ticker": c, "action": "BUY", "target_weight": w,

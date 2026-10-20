@@ -47,6 +47,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "RUN_HISTORY_PATH", str(tmp_path / "logs" / "run_history.csv"))
     monkeypatch.setattr(config, "SUBMISSIONS_PATH", str(tmp_path / "logs" / "submissions.csv"))
     monkeypatch.setattr(config, "DECISION_SOURCES", ("llm", "fallback"))
+    monkeypatch.setattr(config, "ETF_HOLDINGS_DIR", str(tmp_path / "data/etf_holdings"))   # 不讀本機 ETF 持股
     return tmp_path
 
 
@@ -244,6 +245,7 @@ def test_settle_fails_but_today_state_exists(env):
     llm, calls = valid_llm()
     res = run_all.run_daily(EVENING_DAY2, offline=True, registry=registry(llm), settle_fn=settle)
     assert not res.run.state_stale and res.run.state["as_of"] == "2026-10-27"
+    assert res.run.steps["settle"] == "REUSE", "沿用已存的 T-1 帳務，不顯示 FAIL"
     assert res.exit_code == run_all.EXIT_PRIMARY and recheck(res) == []
 
 
@@ -265,6 +267,66 @@ def test_initial_state_before_first_day(env):
     assert res.run.steps["settle"] == "INIT" and res.exit_code == run_all.EXIT_FALLBACK
     st = json.loads((env / "state/portfolio_2026-10-19.json").read_text(encoding="utf-8"))
     assert st["source"] == "initial" and st["nav"] == config.INITIAL_CAPITAL and st["holdings"] == {}
+
+
+def _state_for(day):
+    st = json.loads((FIX / "portfolio_state_expected.json").read_text(encoding="utf-8"))
+    st["as_of"] = day
+    return st
+
+
+def test_catch_up_settle_fills_gap(env):
+    """A4 待修 ③：自算帳務斷鏈（少跑一天）時，依序補結算中間缺的交易日；第一次失敗改用自算。"""
+    (env / "state/portfolio_2026-10-23.json").write_text(json.dumps(_state_for("2026-10-23")), encoding="utf-8")
+    put_official(env, "2026-10-28", "official_T_sample.csv")
+    calls = []
+
+    def settle(d, **kw):
+        calls.append((d.isoformat(), "datapack" in kw))
+        if d.isoformat() == "2026-10-27" and "datapack" not in kw:
+            raise DataPackNotReady("測試")
+        st = _state_for(d.isoformat())
+        (env / f"state/portfolio_{d.isoformat()}.json").write_text(json.dumps(st), encoding="utf-8")
+        return {"ok": True, "state": st, "notes": []}
+    res = run_all.run_daily(datetime(2026, 10, 28, 19, 40, tzinfo=TZ), offline=True, registry=registry(),
+                            settle_fn=settle)
+    assert calls == [("2026-10-27", False), ("2026-10-27", True), ("2026-10-28", False)]
+    assert any("已自動補結算 2026-10-27" in n for n in res.run.notes)
+    assert res.run.state["as_of"] == "2026-10-28" and res.exit_code == run_all.EXIT_FALLBACK
+
+
+def test_catch_up_settle_gap_too_long(env):
+    (env / "state/portfolio_2026-10-23.json").write_text(json.dumps(_state_for("2026-10-23")), encoding="utf-8")
+    calls = []
+
+    def settle(d, **kw):
+        calls.append(d)
+        raise FileNotFoundError("測試")
+    res = run_all.run_daily(datetime(2026, 11, 5, 19, 40, tzinfo=TZ), offline=True, registry=registry(),
+                            settle_fn=settle)
+    assert any("超過自動補結算上限" in n for n in res.run.notes)
+    assert [d.isoformat() for d in calls] == ["2026-11-05"], "超過上限就不補"
+
+
+def test_first_day_ignores_trial_state(env):
+    """開賽第一天沒有 DataPack：不接續試運行的持股，以全現金起始（試運行帳務另存 .trial.json）。"""
+    put_official(env, "2026-10-23")
+    trial = _state_for("2026-10-23")
+    trial["source"] = "self"
+    (env / "state/portfolio_2026-10-23.json").write_text(json.dumps(trial), encoding="utf-8")
+
+    def settle(d, **kw):
+        return {"ok": False, "state": trial, "notes": []}
+    res = run_all.run_daily(EVENING_DAY1, offline=True, registry=registry(), settle_fn=settle)
+    assert res.run.steps["settle"] == "INIT" and res.run.state["holdings"] == {}
+    assert res.dplan and len(res.dplan["orders"]) == config.FALLBACK_N_DAY1 and recheck(res) == []
+    assert json.loads((env / "state/portfolio_2026-10-23.trial.json").read_text(encoding="utf-8"))["holdings"]
+    assert json.loads((env / "state/portfolio_2026-10-23.json").read_text(encoding="utf-8"))["source"] == "initial"
+
+
+def test_first_day_keeps_datapack_state(env):
+    res = day1(env)
+    assert res.run.state.get("source") == "datapack" and res.run.steps["settle"] != "INIT"
 
 
 def test_no_state_after_first_day_exit_1(env):
@@ -360,6 +422,23 @@ def test_morning_llm_updates_orders_only(env):
     assert res.exit_code == run_all.EXIT_PRIMARY and recheck(res) == []
     assert res.dplan["decisions"] == first.dplan["decisions"]
     assert res.dplan["orders"] != first.dplan["orders"]
+
+
+def test_morning_rerun_when_evening_used_yfinance(env):
+    """A4 待修 ②：昨晚保底版引用了 yfinance 價格，清晨官方價格到齊後，即使股數相同也重新產出，讓來源改為官方。"""
+    put_datapack(env, "datapack_day1.json", "2026-10-27")
+    close = {r["code"]: float(r["close"]) for r in csv.DictReader(open(FIX / "official_sample.csv", encoding="utf-8-sig"))}
+    first = run_all.run_daily(EVENING_DAY1, registry=registry(), yf_fetch=lambda codes, d, m: close,
+                              collect_fn=lambda d: {"ok": False, "missing": ["x"]},
+                              features_fn=lambda d: {"ok": True, "missing": []})
+    assert {s["authority"] for s in first.dplan["sources"]} == {"vendor"}
+    put_official(env, "2026-10-23")
+    res = run_all.run_daily(MORNING_DAY1, offline=True, registry=registry())
+    assert any("非官方價格" in n for n in res.run.notes)
+    assert res.exit_code == run_all.EXIT_FALLBACK and recheck(res) == []
+    assert res.dplan["orders"] == first.dplan["orders"]
+    assert "vendor" not in {s["authority"] for s in res.dplan["sources"]}
+    assert len(rows(env / "logs/submissions.csv")) == 2
 
 
 def test_morning_without_evening_file(env):

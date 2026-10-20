@@ -39,13 +39,18 @@ AI CUP 2026 玉山人工智慧公開挑戰賽「Agent 基金經理人」參賽�
 | **M1 驗證器** | A + B | `tests/test_m1.py` | ✅ 10/13 |
 | B4 帳務（DataPack 版） | B | `ledger.py` | ✅ 10/14 |
 | A3 規則型保底 Agent | A | `fallback_agent.py` | ✅ 10/16 |
-| B5 特徵表 150 檔 | B | `features.py`（原 `step1_fetch.py`） | ✅ 10/16 |
-| A4 每日一鍵流程 | A | `run_all.py` | ✅ 10/16（**M2**） |
-| A5 事實層（observations、sources） | A | `observations.py` | ✅ 10/16 |
-| A6 LLM 證據鏈與退回重寫 | A | `agent_llm.py`（原 `step2_agent.py`）、`llm.py` | 🔲（M3） |
-| B6 Active Share | B | `active_share.py` | 🔲（M3） |
+| A3' 保底版改從 AI 供應鏈 103 檔挑、第一天現金 6%、Active Share 預檢 | A | `fallback_agent.py`、`industry_map.csv` | ✅ 10/21 |
+| B5 特徵表 150 檔（31 欄） | B | `features.py`（原 `step1_fetch.py`） | ✅ 10/16（31 欄 10/20） |
+| A4 每日一鍵流程 | A | `run_all.py` | ✅ 10/18（**M2** 10/19 完成）；10/21 帳務斷鏈自動補結算 |
+| A5 事實層（observations、sources） | A | `observations.py` | ✅ 10/19 |
+| B6 Active Share | B | `active_share.py` | ✅ 10/19 |
+| B7 新聞與 MOPS 收集 | B | `news_collect.py` | ✅ 10/20 |
+| B8 排程、通知、備份 | B | `scripts/`、`notify.py`、`backup.py` | ✅ 10/19 |
+| B9 籌碼、B11 市場層 | B | `chips.py`、`market.py` | ✅ 10/18 |
+| A8–A10 評分引擎、配置、出場 | A | `scoring.py`、`params/` | 🔲（**M3a** 10/22） |
+| A11 新聞量化 | A | `news_score.py` | 🔲 |
+| A6 LLM 敘述與否決 | A | `agent_llm.py`（原 `step2_agent.py`）、`llm.py` | 🔲（**M3b** 10/24） |
 | A7 ETF 說明文件 | A | `etf_doc.py` | 🔲 |
-| B7 來源存檔、B8 排程與通知 | B | `sources.py`、`scripts/`、`notify.py` | 🔲 |
 
 | 版本 | 日期 | 內容 |
 | --- | --- | --- |
@@ -122,6 +127,8 @@ Trading_Agent/
 ├── contracts.md            # 介面約定（模組之間的資料格式與範例情境）
 ├── config.py               # 規則參數：[共用]／[A]／[B] 三區
 ├── universe.csv            # 官方標的池 150 檔
+├── industry_map.csv        # AI 供應鏈 103 檔與 14 個子產業（A 維護，由策略組產業分類轉檔）
+├── etf_list.csv            # 官方主動型 ETF 列表（Active Share 比較對象）
 ├── trade_holidays.csv      # 休市日（TWSE OpenAPI）
 ├── requirements.txt
 ├── pytest.ini
@@ -134,8 +141,14 @@ Trading_Agent/
 ├── dplan_builder.py        # A2 D-Plan 組裝、重新編號、agent_metadata、存檔
 ├── dplan_check.py          # A2 schema 與結構檢查、完整檢查
 ├── ledger.py               # B4 帳務：DataPack → 帳務狀態、自算核對、超限天數
-├── features.py             # B5 特徵表（yfinance 日線 → 技術指標）
-├── fallback_agent.py       # A3 保底 Agent（第一天等權重、之後全數續抱並做合規修正）
+├── features.py             # B5 特徵表（yfinance 日線 → 技術指標，31 欄）
+├── chips.py                # B9 籌碼（三大法人買賣超、外資持股）
+├── market.py               # B11 市場層（TAIEX、美股、TAIEX 歷史）
+├── news_collect.py         # B7 新聞與 MOPS 重大訊息收集
+├── active_share.py         # B6 Active Share（主動型 ETF 前 15 大持股、預檢與檢查）
+├── notify.py               # B8 通知（Discord／Slack webhook）
+├── backup.py               # B8 每日備份 data/ logs/ output/ state/
+├── fallback_agent.py       # A3 保底 Agent（第一天從 103 檔等權重、之後全數續抱並做合規修正）
 ├── run_all.py              # A4 每日一鍵執行（決策來源清單、提交紀錄、清晨重算）
 ├── observations.py         # A5 事實層：價格、持股、官方價量、技術指標 → sources 與 observations
 ├── llm.py                  # LLM 呼叫（Gemini）
@@ -146,7 +159,10 @@ Trading_Agent/
 ├── test_gemini.py          # Gemini 連線測試
 │
 ├── scripts/
-│   └── collect_daily.bat   # Windows 工作排程器用
+│   ├── collect_daily.bat   # 資料收集（19:10、07:30）：官方價量、籌碼、市場層、新聞
+│   ├── run_evening.bat     # 晚上版 run_all（19:40）
+│   ├── run_morning.bat     # 清晨版 run_all（07:45）
+│   └── update_etf_holdings.bat   # 每週更新主動型 ETF 持股
 ├── tests/
 │   ├── fixtures/official/  # 官方 schema、正例、反例（原檔，不要修改）
 │   ├── fixtures/contracts/ # 共用範例情境（兩邊的測試都用這組數字）
@@ -280,6 +296,10 @@ cd <專案路徑>\Trading_Agent
 
 官方 150 檔，欄位 `code,name,market,list_order`，與官方清單相同，不要自行增刪。
 
+### AI 供應鏈 103 檔（`industry_map.csv`）
+
+策略組的產業分類轉檔，欄位 `code,name,market,parent_industry,sub_industry`（上市 58、上櫃 45，14 個子產業），全部在官方 150 檔內。保底版第一天與補買只從這 103 檔挑（不足時才用其他標的池股票）；評分引擎以子產業為單位計算。檔案是 UTF-8，用 Excel 直接開會顯示亂碼，請用「資料 → 從文字/CSV」匯入，且**不要用 Excel 存檔**。
+
 ### 切換模型與 LLM 供應商
 
 - 換模型：在 `.env` 加入 `LLM_MODEL=模型名稱`，不需修改程式。
@@ -304,9 +324,11 @@ pytest tests/test_m1.py -v      # 只跑 M1 驗證器整合檢查
 | `test_dplan_builder.py` | 重新編號、agent_metadata、檔名、存檔 |
 | `test_dplan_check.py` | schema、ID 連號、引用存在、持股覆蓋、檔名 |
 | `test_ledger.py` | DataPack → 帳務狀態、自算帳務與核對、超限天數、連續 3 天記帳 |
-| `test_fallback_agent.py` | 保底 Agent：第一天等權重、續抱、超限減碼、檔數不足補買、現金過高加碼，全部通過完整檢查 |
+| `test_fallback_agent.py` | 保底 Agent：第一天從 103 檔等權重、現金 6%、Active Share 預檢替換、續抱、超限減碼、檔數不足補買、現金過高加碼，全部通過完整檢查 |
 | `test_observations.py` | 事實層：每檔持股都有事實、N/A 不寫入、名額與保留、來源對應、組成 D-Plan 0 錯誤 |
-| `test_run_all.py` | **M2**：第一天與第二天端到端；決策來源清單與退回重寫；DataPack 未就緒、帳務失敗；收盤價來源順序；清晨重算 |
+| `test_run_all.py` | **M2**：第一天與第二天端到端；決策來源清單與退回重寫；DataPack 未就緒、帳務失敗與沿用、帳務斷鏈自動補結算；收盤價來源順序；清晨重算（含非官方價格改用官方重產） |
+| `test_features.py`、`test_chips.py`、`test_market.py`、`test_news_collect.py` | B 的特徵、籌碼、市場層、新聞收集 |
+| `test_active_share.py`、`test_notify_backup.py` | Active Share、通知與備份 |
 | `test_m1.py` | **M1**：補齊版正例 0 則錯誤；官方正例只剩持股覆蓋；官方反例抓到孤兒決策、股數不符、宣告矛盾、現金不在區間 |
 | `test_release_ready.py` | 上線前檢查（平常略過，見第 11 節） |
 
@@ -365,10 +387,10 @@ $env:RELEASE_CHECK = "1"; pytest tests/test_release_ready.py -v; Remove-Item Env
 | ~~隊伍代號~~ | `config.TEAM_ID` | ✅ 已填 `TEAM_11624`（10/19） | — | A |
 | 舊版相容常數 | `config.MIN_N, MAX_N, CAP` | 給 step2／step3 用 | A6 完成、舊流程移除後刪除 | A |
 | MVP 舊流程 | `step1_fetch.py`、`step2_agent.py`、`step3_validate.py` | 舊的 CSV 流程 | B5、A6 改名改寫後刪除 | A、B |
-| Active Share 檢查 | `derive_orders.check_numbers` | 註解「B6 完成後在這裡加入」 | B6（前 15 大、15%） | B |
+| ~~Active Share 檢查~~ | `derive_orders.check_numbers` | ✅ B6 完成（10/19）；權重口徑 `config.ACTIVE_SHARE_RENORMALIZE` 待官方確認 | 官方回覆後 | B |
 | 帳務核對容差 | `config.RECONCILE_CASH_TOL` | 1,000 元 | 官方回覆費用是否取整後收緊（B-N9） | B |
-| 現金緩衝 | `config.DEFAULT_CASH_RANGE` | `(0.02, 0.15)`，工程暫定 | 策略組 10/16 定案後確認 | A |
-| ETF 主題與因子 | A5 篩選、A6 prompt | 暫用「動能 + 低波動」 | 策略組 10/16 定案 | A |
+| 現金緩衝 | `config.DEFAULT_CASH_RANGE` | `(0.02, 0.15)`，保底版宣告用 | A9 改用選股設計 B7 的現金公式 | A |
+| ETF 主題與因子 | A7、A6 prompt | v3：AI 供應鏈子產業動能輪動（說明文件方向待問卷 S2） | 策略組回覆 S2 後 | A |
 | LLM 模型版本 | `.env` 的 `LLM_MODEL`、`llm.py` | `gemini-3.6-flash`（免費方案） | 開賽前確認固定版本名稱與是否付費 | A |
 | 股數公式算法 | `derive_orders.target_shares` | 照官方字面公式（浮點數） | 官方回覆後（B-N2） | B |
 | DataPack 來源網址 | `config.DATAPACK_SOURCE_URL` | `https://www.aicup.tw/`（暫填） | DataPack 當價格來源時寫進 sources；確認參賽者後台網址後替換 | A |
