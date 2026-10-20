@@ -1,0 +1,8 @@
+factor,weight,kind,num,den,ge_p100,ge_p50,ge_0,ge_m50,note
+foreign_5d,0.20,ratio,foreign_net_5d,volume_5d,0.05,0.02,-0.01,-0.05,外資 5 日淨買超占成交量
+trust_5d,0.20,ratio,trust_net_5d,volume_5d,0.03,0.01,-0.005,-0.03,投信 5 日
+dealer_5d,0.10,ratio,dealer_net_5d,volume_5d,0.03,0.01,-0.005,-0.03,自營商 5 日（自行買賣＋避險）
+foreign_20d,0.15,ratio,foreign_net_20d,volume_20d,0.05,0.02,-0.01,-0.05,外資 20 日
+trust_20d,0.15,ratio,trust_net_20d,volume_20d,0.03,0.01,-0.005,-0.03,投信 20 日
+consensus_5d,0.10,consensus,,volume_5d,0.01,,,,三大法人 5 日買超一致性：r ≥ 1% 買超、r ≤ −1% 賣超
+hold_change_20d,0.10,hold_change,foreign_hold_pct,foreign_hold_pct_20d_ago,2.0,0.5,-0.5,-2.0,外資持股比例 20 日變化（百分點，G7）；上櫃沒有 → 不扣分（G8）

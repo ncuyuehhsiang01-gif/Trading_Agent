@@ -47,7 +47,8 @@ AI CUP 2026 玉山人工智慧公開挑戰賽「Agent 基金經理人」參賽�
 | B7 新聞與 MOPS 收集 | B | `news_collect.py` | ✅ 10/20 |
 | B8 排程、通知、備份 | B | `scripts/`、`notify.py`、`backup.py` | ✅ 10/19 |
 | B9 籌碼、B11 市場層 | B | `chips.py`、`market.py` | ✅ 10/18 |
-| A8–A10 評分引擎、配置、出場 | A | `scoring.py`、`params/` | 🔲（**M3a** 10/22） |
+| A8 評分引擎（技術、籌碼、風險、超跌反彈、篩選、產業動能、AIMomentumScore） | A | `scoring.py`、`params/` | ✅ 10/21（跳空風險與 N5 量比待 P-A17 新欄位） |
+| A9–A10 配置、出場 | A | `allocation.py`、`exits.py` | 🔲（**M3a** 10/22） |
 | A11 新聞量化 | A | `news_score.py` | 🔲 |
 | A6 LLM 敘述與否決 | A | `agent_llm.py`（原 `step2_agent.py`）、`llm.py` | 🔲（**M3b** 10/24） |
 | A7 ETF 說明文件 | A | `etf_doc.py` | 🔲 |
@@ -151,6 +152,12 @@ Trading_Agent/
 ├── fallback_agent.py       # A3 保底 Agent（第一天從 103 檔等權重、之後全數續抱並做合規修正）
 ├── run_all.py              # A4 每日一鍵執行（決策來源清單、提交紀錄、清晨重算）
 ├── observations.py         # A5 事實層：價格、持股、官方價量、技術指標 → sources 與 observations
+├── scoring.py              # A8 評分引擎：技術、籌碼、風險、超跌反彈、篩選、產業動能、AIMomentumScore
+├── params/                 # 策略規則（規則即資料；改這裡就改變選股，開賽後修改屬改版）
+│   ├── strategy.yaml       #   權重、門檻、檔數、現金、出場、新聞模式、regime
+│   ├── technical_rules.yaml#   N5 技術面 8 因子級距、ADX、量價品質、過熱扣分
+│   ├── risk_rules.yaml     #   F4 風險表（個股 3 項、市場 3 項）
+│   └── chips_rules.csv     #   N4 籌碼 7 因子
 ├── llm.py                  # LLM 呼叫（Gemini）
 │
 ├── step1_fetch.py          # ⚠ MVP 舊流程：yfinance 特徵（B5 改為 features.py）
@@ -326,6 +333,7 @@ pytest tests/test_m1.py -v      # 只跑 M1 驗證器整合檢查
 | `test_ledger.py` | DataPack → 帳務狀態、自算帳務與核對、超限天數、連續 3 天記帳 |
 | `test_fallback_agent.py` | 保底 Agent：第一天從 103 檔等權重、現金 6%、Active Share 預檢替換、續抱、超限減碼、檔數不足補買、現金過高加碼，全部通過完整檢查 |
 | `test_observations.py` | 事實層：每檔持股都有事實、N/A 不寫入、名額與保留、來源對應、組成 D-Plan 0 錯誤 |
+| `test_scoring.py` | 評分引擎：級距邊界、各因子手算、過熱上限、籌碼 N/A 規則（G8）、超跌反彈、篩選、regime、產業排名與入選 |
 | `test_run_all.py` | **M2**：第一天與第二天端到端；決策來源清單與退回重寫；DataPack 未就緒、帳務失敗與沿用、帳務斷鏈自動補結算；收盤價來源順序；清晨重算（含非官方價格改用官方重產） |
 | `test_features.py`、`test_chips.py`、`test_market.py`、`test_news_collect.py` | B 的特徵、籌碼、市場層、新聞收集 |
 | `test_active_share.py`、`test_notify_backup.py` | Active Share、通知與備份 |

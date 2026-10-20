@@ -1,0 +1,85 @@
+# N5 新技術面（10/20 版）→ 選股設計 v2.1 B4.1（一般趨勢技術分）、B4.4（超跌反彈分數）
+# 級距寫法：由上往下比對，第一個成立的列決定分數；[運算子, 門檻, 分數]，最後一列 [else, null, 分數]。
+# 比例一律小數（0.10 = 10%）；RSI、DI、ADX 為 0–100。
+version: "2026-10-21"
+
+factor_weights:                 # 8 因子權重（合計 1.00）
+  industry_rs: 0.15             # 產業相對強弱：子產業等權 20 日報酬 − TAIEX 20 日報酬
+  stock_rs: 0.15                # 個股相對強弱：個股 20 日報酬 − 子產業 20 日報酬
+  ma_alignment: 0.12
+  ma60_slope: 0.08
+  macd: 0.15
+  rsi: 0.12
+  dmi: 0.10
+  volume_price: 0.13
+
+bands:
+  rs:                           # 產業／個股相對強弱（G3：−10%～−5% → −50）
+    - [">=", 0.10, 100]
+    - [">=", 0.05, 50]
+    - [">=", -0.05, 0]
+    - [">", -0.10, -50]
+    - [else, null, -100]
+  ma60_slope:                   # MA60 20 日變化率（G3：取區間）
+    - [">=", 0.05, 100]
+    - [">=", 0.025, 50]
+    - [">", -0.025, 0]
+    - [">", -0.05, -50]
+    - [else, null, -100]
+  rsi:                          # 左閉右開（G3）：60–70 最高
+    - [">=", 85, -20]
+    - [">=", 75, 20]
+    - [">=", 70, 60]
+    - [">=", 60, 100]
+    - [">=", 50, 40]
+    - [">=", 40, -40]
+    - [">=", 30, -70]
+    - [else, null, -100]
+  adx_coef:                     # ADX 係數：≥ 30 → ×1.2；20–29 → ×1.0；< 20 → ×0.6
+    - [">=", 30, 1.2]
+    - [">=", 20, 1.0]
+    - [else, null, 0.6]
+
+ma_alignment:                   # MA5、MA20、MA60
+  bull: 100                     # MA5 > MA20 > MA60
+  short_up: 40                  # MA5 > MA20 ≤ MA60
+  short_down: -40               # MA5 ≤ MA20 > MA60
+  bear: -100                    # MA5 ≤ MA20 ≤ MA60
+
+macd:                           # 三維各 ±33 或 0（合計 −99～+99）
+  step: 33                      # DIF 對 DEA、柱 > 0、柱對 5 日前
+
+dmi:                            # +DI 對 −DI
+  above: 100
+  equal: 0
+  below: -100
+
+# 量價品質（N5 原文 10/20 版）：由上而下第一條成立者計分，都不成立 → other（G1）。
+# 量比 = 今日成交量 ÷ 20 日均量（欄位 vol_ratio_1d，見 scoring.py）；股價下跌／上漲 = chg_1d < 0／> 0；
+# 收盤位置 = close_pos；距 MA20 = 收盤 ÷ MA20 − 1 = ma20_gap。區間「1.2–1.5」「0.8–1.2」兩端都含。
+# 條件寫法：欄位: [運算子, 門檻]；同一條內全部成立才算成立；同一欄位要第二個條件時寫成「欄位_le」。
+volume_price:
+  rules:
+    - {name: 放量下跌, when: {vol_ratio_1d: [">", 1.5], chg_1d: ["<", 0]}, score: -50}
+    - {name: 放量收弱, when: {vol_ratio_1d: [">", 1.5], close_pos: ["<", 0.4]}, score: -30}
+    - {name: 放量上漲收強, when: {vol_ratio_1d: [">", 1.5], chg_1d: [">", 0], close_pos: [">=", 0.6], ma20_gap: ["<=", 0.10]}, score: 80}
+    - {name: 放量上漲但遠離 MA20, when: {vol_ratio_1d: [">", 1.5], chg_1d: [">", 0], ma20_gap: [">", 0.10]}, score: 20}
+    - {name: 溫和放量上漲收強, when: {vol_ratio_1d: [">=", 1.2], vol_ratio_1d_le: ["<=", 1.5], chg_1d: [">", 0], close_pos: [">=", 0.6], ma20_gap: ["<=", 0.10]}, score: 100}
+    - {name: 溫和放量上漲收弱, when: {vol_ratio_1d: [">=", 1.2], vol_ratio_1d_le: ["<=", 1.5], chg_1d: [">", 0], close_pos: ["<", 0.6]}, score: 20}
+    - {name: 量能持平, when: {vol_ratio_1d: [">=", 0.8], vol_ratio_1d_le: ["<=", 1.2]}, score: 0}
+    - {name: 量縮下跌, when: {vol_ratio_1d: ["<", 0.8], chg_1d: ["<", 0]}, score: -80}
+  other: -20                    # 第 9 條「其他 → −20」
+
+overheat:                       # 過熱扣分（上限 60）；同一列多級只取較重一級（G3）
+  cap: 60
+  items:
+    - {name: RSI 過熱, field: rsi14, levels: [[">", 85, 40], [">", 75, 20]]}
+    - {name: 5 日報酬過大, field: ret_5d, levels: [[">", 0.15, 20]]}
+    - {name: 20 日報酬過大, field: ret_20d, levels: [[">", 0.35, 30]]}
+    - {name: 距 MA20 過遠, field: ma20_gap, levels: [[">", 0.25, 40], [">", 0.15, 20]]}
+    - {name: 連續上漲, kind: streak, min_days: 4, min_ret: 0.12, penalty: 20}
+    - {name: 量價背離, kind: volume_weak, volume_ratio_min: 1.5, chg_1d_max: 0.01, close_pos_max: 0.4, penalty: 20}
+    - {name: 爆量滯漲, kind: stall, penalty: 20}       # 條件見 strategy.yaml entry.stall
+
+rebound:                        # 超跌反彈分數（獨立選股，B4.4）；門檻數字在 strategy.yaml rebound
+  price_confirm: [chg_1d_up, above_ma5]   # 收盤 > 前一日收盤，或重新站上 MA5（暫定：以 T-1 收盤 > MA5 判斷）

@@ -1,0 +1,150 @@
+# 選股策略參數（選股設計 v2.1 B13；規則即資料，協作約定第 2 節第 5 點）
+# 依據：策略組 N1–N5（10/20 版）與問卷 v2.1 的回答；標「暫定 T?」者待問卷 T 組回覆、
+# 標「暫定：待原文」者待策略組提供原始表格。改這個檔就會改變選股，開賽後修改屬「改版」
+# （避開每天 18:30 到隔天 09:00）。比例一律寫小數（0.15 = 15%）。
+version: "2026-10-21"
+
+industry:                       # B2 每週產業動能（IndustryMomentumScore，0–100）
+  weights:                      # 暫定 T1：依公式（RS20 = 0.15），N1 表格寫 0.10
+    rs20: 0.15
+    rs5: 0.15
+    news: 0.20
+    chips: 0.15
+    tech_health: 0.35
+  n_main: 6                     # 主力子產業數（10/20 版固定 6 個）
+  min_trend_stocks: 4           # 入選需通過買進門檻的趨勢股 ≥ 4 檔（暫定 T4）
+  max_rank_search: 10           # 湊不滿 6 個時最多往下找到第幾名（暫定 T4）
+  allow_three_after_search: true   # 第 10 名內仍不滿 6 個 → 允許部分子產業只放 3 檔（暫定 T4）
+  max_weight: 0.25              # 單一子產業上限（A9）
+  allocation: score             # 子產業之間：score = 依分數比例、equal = 等權（暫定 T2）
+  demote:                       # B9 每週降碼（A10）
+    rank_cutoff: 6
+    first_cut: 0.50
+    weeks_to_zero: 2
+    stop_ratio_half: 0.50
+    stop_ratio_zero: 0.70
+
+eligibility:                    # B3 基本資格（所有新買進；暫定 T3）
+  require_trade_days_20d: 20    # 近 20 個交易日都有成交
+  liquidity_bottom_pct: 0.20    # 20 日日均成交金額在 103 檔中的後 20% 不買（B5）
+  news_score_min: -60           # news_score 須 > −60（新聞未上線時略過）
+  mops_window_days: 5           # MOPS 重大負面的有效期間（交易日，B6）
+  mops_negative_keywords:       # 暫定：B6 先用關鍵字，A11 改 LLM 判斷
+    - 違約
+    - 跳票
+    - 退票
+    - 保留意見
+    - 無法表示意見
+    - 否定意見
+    - 停工
+    - 停產
+    - 火災
+    - 爆炸
+    - 重大損失
+    - 掏空
+    - 背信
+    - 重整
+    - 破產
+    - 下市
+    - 停止買賣
+    - 終止上市
+    - 終止上櫃
+    - 解任
+    - 辭任董事長
+    - 辭任總經理
+
+stock_score:                    # B4 一般趨勢股 AIMomentumScore（0–100）
+  weights:
+    tech: 0.30
+    news: 0.25
+    chips: 0.15
+    industry: 0.15
+    risk: 0.15
+  na_penalty: 2.5               # 技術、籌碼每個 N/A 扣 2.5（N4、N5）
+  clip: 100                     # 子分數先夾在 ±100，再換成 (x + 100) ÷ 2（R2）
+
+entry:                          # B3 趨勢股買進門檻 5 項＋當日不追買（10/20）
+  tech_min: 40                  # 一般趨勢技術分 ≥ +40
+  tech_min_relax: [20, 0]       # 不足 20 檔時依序放寬（暫定 T4 第 ④ 步）
+  chg_1d_max: 0.07              # 當日漲幅 ≤ 7%
+  close_pos_min: 0.40           # 收盤位置 ≥ 0.4（暫定 T10）
+  atr_risk_budget: 0.006        # ATR 名目曝險 ≤ 淨值 0.6%（B11）：權重上限 = 0.006 ÷ (stop_k × ATR%)
+  atr_min_weight: 0.03          # 暫定：A8 還不知道實際權重，ATR 權重上限低於此值（約一檔趨勢股的預算）視為不通過；A9 用實際權重再檢查
+  stall:                        # 爆量滯漲：距 60 日高點 < 3%、量比（今日量 ÷ 20 日均量）> 1.5、當日漲幅 < 1%
+    dist_high60_max: 0.03
+    volume_ratio_min: 1.5
+    chg_1d_max: 0.01
+  no_chase:                     # 當日不追買（任一成立）；與門檻重疊的項目不重複列
+    ma20_gap_max: 0.15          # 收盤 > MA20 × 1.15
+    rsi_max: 80                 # RSI14 > 80
+
+rebound:                        # B4.4 超跌反彈股（暫定 T8：獨立一檔）
+  oversold_ret_20d_max: -0.08   # 20 日報酬 ≤ −8%
+  oversold_rsi_max: 35          # 且 RSI14 ≤ 35
+  strong_volume_ratio_min: 1.2  # 強反彈：量比 ≥ 1.2 且 MACD 柱 > 5 日前
+  score_basic: 50
+  score_strong: 100
+  entry_score_min: 50
+  below_ma60_days_max: 2        # 連續 3 日收盤 < MA60 即不通過（B3）
+  mdd_20d_min: -0.25            # 20 日最大回撤 > −25%
+  beta_60d_max: 1.8
+  rank_weights:                 # 排序分數（暫定 T9）
+    rebound: 0.60
+    news: 0.15
+    chips: 0.15
+    risk: 0.10
+  max_per_industry: 1
+  max_total: 6
+  industry_budget: 0.20         # 子產業預算的 20%（A9）
+
+holdings:                       # B5 檔數（A9）
+  trend_per_industry: 4
+  total_min: 24
+  total_max: 30
+  trend_share_in_industry: 0.80
+  over_30_order: [rebound_lowest, demoted_lowest]   # 暫定 T12
+
+weights:                        # B6 權重（A9）
+  stock_cap: 0.10
+  stock_cap_overrides: {"2330": 0.20}
+  industry_cap: 0.25
+  active_share_min: 0.20        # 本隊內部門檻（官方 15%）
+
+cash:                           # B7 現金（A9）
+  day1_target: 0.06
+  day1_budget_ratio: 0.94
+  base: 0.03
+  max: 0.10
+  market_multiplier_k: 10       # 倍數 = 1 + k × max(0, −TAIEX 5 日報酬)（暫定 T11）
+  buy_buffer: 0.03              # + 3% × 當日預計買進金額 ÷ 淨值
+  floor: 0.03                   # 下單前試算現金（扣手續費）< 3% → 刪最後順位新買進（R6）
+  internal_max: 0.20
+
+exits:                          # B8 停損與預警（A10）
+  stop_k: 2.5                   # 初始停損 = 買進價 − 2.5 × ATR14（C1）
+  trail_k: 2.0                  # 移動停損 = 進場後最高收盤 − 2.0 × ATR14
+  warn_pct: 0.03                # T-1 收盤 ≤ 停損價 × 1.03 → 預警（暫定 T6）
+  replace_margin: 15            # 替代者 AIMomentumScore 高 15 分以上才換（C4）
+  overheat_tighten: [2.0, 1.5]  # 新聞過熱第 1、2 級（開賽版不做，G9）
+
+news:                           # B10（A11）
+  mode: "off"                   # off／shadow／on；10/23 依收集與回補測試決定（R4）。off 與 shadow 時新聞權重 0、其餘依比例放大
+  heat_weights: {h1: 0.3, h2: 0.2, h3: 0.2, h4: 0.3}
+  item_weights: {impact: 0.3, novelty: 0.2, trust: 0.15, heat: 0.35}
+  decay_days: 3
+  daily_cite_max: 20
+  cutoff: "21:00"
+
+regime:                         # B11 F4 市場部分 → risk_on／neutral／risk_off（G4）
+  weights:                      # 夜盤不用，權重依比例放大
+    taiex_ma20: 0.15
+    vol_pct: 0.10
+    us: 0.10
+  risk_on_min: 50
+  risk_off_max: -50
+  risk_off_penalty: 10          # risk_off 時風險控管分數全體 −10（B8）
+
+switches:
+  h2: false                     # 熱度突增 H2（30 天基準滿後）
+  foreign_sources: false
+  news_overheat: false
