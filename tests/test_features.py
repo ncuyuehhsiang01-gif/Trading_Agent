@@ -137,6 +137,7 @@ def test_build_writes_contract_files(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "UNIVERSE_PATH", str(uni))
     monkeypatch.setattr(config, "FEATURES_DIR", str(tmp_path / "features"))
     monkeypatch.setattr(config, "FEATURES_LOG_PATH", str(tmp_path / "logs" / "f.csv"))
+    monkeypatch.setattr(config, "OFFICIAL_DIR", str(tmp_path / "official"))
     res = ft.build(D, bars={"2330": _bars(), "2317": _bars(seed=4), "6488": _bars(seed=5)})
     assert set(res) >= {"ok", "missing", "files", "notes"}           # P-A2
     assert res["ok"] is False and res["missing"] == ["9999"]
@@ -144,7 +145,7 @@ def test_build_writes_contract_files(tmp_path, monkeypatch):
     header = (tmp_path / "features" / "2026-10-14.csv").read_text(encoding="utf-8").splitlines()[0]
     sample = (ft.ROOT / "tests" / "fixtures" / "contracts" / "features_sample.csv").read_text(encoding="utf-8-sig").splitlines()[0]
     assert header.startswith(sample)                                  # contracts ② 原欄位在前、順序不變
-    assert header.split(",")[len(sample.split(",")):] == ft.NEW_COLUMNS + ft.V3_COLUMNS
+    assert header.split(",")[len(sample.split(",")):] == ft.NEW_COLUMNS + ft.V3_COLUMNS + ft.P15_COLUMNS
     src = json.loads((tmp_path / "features" / "2026-10-14.sources.json").read_text(encoding="utf-8"))
     sample_src = json.loads((ft.ROOT / "tests" / "fixtures" / "contracts" / "features_sample.sources.json").read_text(encoding="utf-8-sig"))
     assert set(src[0]) == set(sample_src[0]) and src[0]["authority"] == "vendor"
@@ -205,3 +206,41 @@ def test_build_rows_passes_market():
     by = {r["code"]: r for r in rows}
     assert by["2330"]["beta_60d"] is not None and by["2330"]["trade_days_20d"] == 20
     assert not any("TAIEX" in n for n in notes)
+
+
+# ---------- P-A15（B5''） ----------
+
+def test_close_pos_definition():
+    assert ft.close_pos(110, 100, 105) == pytest.approx(0.5)
+    assert ft.close_pos(110, 100, 110) == 1.0
+    assert ft.close_pos(100, 100, 100) == 0.5          # 最高 = 最低
+    assert ft.close_pos(None, 100, 100) is None
+
+
+def test_ma10_and_up_streak():
+    df = _bars(n=40)
+    c = df["Close"].copy()
+    c.iloc[-4] = c.iloc[-5] - 1                         # 第 -4 天下跌，之後 3 天連漲
+    c.iloc[-3], c.iloc[-2], c.iloc[-1] = c.iloc[-4] + 1, c.iloc[-4] + 2, c.iloc[-4] + 4
+    df["Close"] = c
+    f = ft.indicators(df)
+    assert f["ma10"] == pytest.approx(c.iloc[-10:].mean(), abs=0.01)
+    assert f["up_streak_days"] == 3
+    assert f["up_streak_ret"] == pytest.approx(c.iloc[-1] / c.iloc[-4] - 1, abs=1e-6)
+    df.iloc[-1, df.columns.get_loc("Close")] = c.iloc[-2]          # 今天平盤 → 0
+    f = ft.indicators(df)
+    assert f["up_streak_days"] == 0 and f["up_streak_ret"] == 0.0
+
+
+def test_close_pos_uses_official_ohlc():
+    universe = [{"code": "2330", "market": "上市"}]
+    bars = {"2330": _bars()}
+    rows, _, _ = ft.build_rows(D, universe, bars)
+    assert rows[0]["close_pos"] == pytest.approx(0.5)          # 合成 K 棒：收盤在高低正中間
+    rows, _, _ = ft.build_rows(D, universe, bars, {"2330": (120.0, 100.0, 115.0)})
+    assert rows[0]["close_pos"] == pytest.approx(0.75)
+
+
+def test_columns_p_a15_appended():
+    assert ft.COLUMNS[-4:] == ["close_pos", "ma10", "up_streak_days", "up_streak_ret"]
+    assert len(ft.COLUMNS) == 33

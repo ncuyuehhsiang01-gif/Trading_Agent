@@ -27,6 +27,17 @@
     beta_60d              近 60 日日報酬對 TAIEX（^TWII）的 beta = cov / var
     below_ma60_days       到計算日為止，連續收盤 < MA60 的天數（今天在 MA60 之上 = 0）
     trade_days_20d        近 20 個大盤交易日中，該股有成交（量 > 0）的天數（0–20）
+  P-A15 新增（B5''，新技術面的量價品質、買進門檻、過熱扣分）
+    close_pos             收盤位置 =（收盤 − 最低）÷（最高 − 最低），0–1；最高 = 最低時 0.5。
+                          用官方 T-1 OHLC（data/official/<d>.csv）；官方沒有該股時改用 yfinance 當日 K 棒
+    ma10                  10 日簡單移動平均（元）
+    up_streak_days        到計算日為止連續上漲天數（收盤 > 前一日收盤）；今天沒漲 = 0
+    up_streak_ret         該段連續上漲的累積報酬 = close / 上漲前一天的 close − 1；up_streak_days = 0 時為 0
+  定義補充（A-N27）：
+    volume_ratio 的分母（20 日均量）包含計算日當天，分子（5 日均量）也包含當天。
+    high_60d 是近 60 個交易日（含當天）的最高「最高價」（還原權值），不是最高收盤價。
+    Wilder 平滑 = ewm(alpha=1/14, adjust=False)，以第一筆資料為起點遞迴（不是前 14 筆簡單平均起算）；
+    歷史不足 MIN_BARS（RSI 30 根、ADX 45 根）時留空，以避開起點的影響。
   EMA 用 pandas ewm(span=n, adjust=False)；Wilder 平滑用 ewm(alpha=1/n, adjust=False)。
   價格為 yfinance 還原權值價，只用於指標；委託與帳務一律用官方價量（介面 ②）。
 
@@ -56,7 +67,9 @@ NEW_COLUMNS = ["ma5", "ma20", "ma60", "ma60_slope_20d",
                "rsi14", "plus_di", "minus_di", "adx14", "atr14", "atr_pct",
                "chg_1d", "gap_flag", "avg_trade_value_20d", "high_60d"]
 V3_COLUMNS = ["mdd_20d", "beta_60d", "below_ma60_days", "trade_days_20d"]   # P-A14（策略 v3，往右加欄）
-COLUMNS = BASE_COLUMNS + NEW_COLUMNS + V3_COLUMNS
+P15_COLUMNS = ["close_pos", "ma10", "up_streak_days", "up_streak_ret"]       # P-A15（B5''，往右加欄）
+COLUMNS = BASE_COLUMNS + NEW_COLUMNS + V3_COLUMNS + P15_COLUMNS
+INT_COLUMNS = ("gap_flag", "below_ma60_days", "trade_days_20d", "up_streak_days")
 MARKET_CODE = "TAIEX"     # bars 裡大盤的鍵（beta、成交連續性用）
 MARKET_TICKER = "^TWII"
 # 每個欄位至少需要幾根 K 棒（含今天）
@@ -65,10 +78,12 @@ MIN_BARS = {"ret_5d": 6, "ret_20d": 21, "vol_20d": 21, "ma20_gap": 20, "volume_r
             "macd_dif": 35, "macd_dea": 35, "macd_hist": 35, "macd_hist_5d_ago": 40,
             "rsi14": 30, "plus_di": 30, "minus_di": 30, "adx14": 45, "atr14": 30, "atr_pct": 30,
             "chg_1d": 2, "gap_flag": 2, "avg_trade_value_20d": 20, "high_60d": 60,
-            "mdd_20d": 20, "beta_60d": 61, "below_ma60_days": 60, "trade_days_20d": 1}
+            "mdd_20d": 20, "beta_60d": 61, "below_ma60_days": 60, "trade_days_20d": 1,
+            "close_pos": 1, "ma10": 10, "up_streak_days": 2, "up_streak_ret": 2}
 ROUND = {"ma5": 2, "ma20": 2, "ma60": 2, "atr14": 4, "macd_dif": 4, "macd_dea": 4, "macd_hist": 4,
          "macd_hist_5d_ago": 4, "rsi14": 2, "plus_di": 2, "minus_di": 2, "adx14": 2,
-         "avg_trade_value_20d": 0, "high_60d": 2, "gap_flag": 0, "below_ma60_days": 0, "trade_days_20d": 0}
+         "avg_trade_value_20d": 0, "high_60d": 2, "gap_flag": 0, "below_ma60_days": 0, "trade_days_20d": 0,
+         "close_pos": 4, "ma10": 2, "up_streak_days": 0}
 
 
 class StaleDataError(RuntimeError):
@@ -159,6 +174,15 @@ def indicators(df: pd.DataFrame, market: pd.Series | None = None) -> dict:
                 break
             k += 1
         out["below_ma60_days"] = k
+    # P-A15
+    out["close_pos"] = close_pos(h.iloc[-1], l.iloc[-1], c.iloc[-1])
+    out["ma10"] = c.rolling(10).mean().iloc[-1] if n >= 10 else None
+    k = 0
+    while k + 1 < n and c.iloc[-1 - k] > c.iloc[-2 - k]:
+        k += 1
+    out["up_streak_days"] = k
+    out["up_streak_ret"] = c.iloc[-1] / c.iloc[-1 - k] - 1 if k else 0.0
+
     out["beta_60d"] = None
     out["trade_days_20d"] = int((v.iloc[-20:] > 0).sum())
     if market is not None and len(market):
@@ -174,17 +198,49 @@ def indicators(df: pd.DataFrame, market: pd.Series | None = None) -> dict:
         if n < need:
             out[k] = None
     clean = {}
-    for k in BASE_COLUMNS[2:] + NEW_COLUMNS + V3_COLUMNS:
+    for k in COLUMNS[2:]:
         x = out.get(k)
         if x is None or (isinstance(x, float) and (math.isnan(x) or math.isinf(x))):
             clean[k] = None
         else:
-            clean[k] = int(x) if k in ("gap_flag", "below_ma60_days", "trade_days_20d") else round(float(x), ROUND.get(k, 6))
+            clean[k] = int(x) if k in INT_COLUMNS else round(float(x), ROUND.get(k, 6))
     return clean
 
 
-def build_rows(d: date, universe: list[dict], bars: dict[str, pd.DataFrame]) -> tuple[list[dict], list[str], list[str]]:
+def close_pos(high, low, close) -> float | None:
+    """收盤位置 =（收盤 − 最低）÷（最高 − 最低）；最高 = 最低時 0.5（P-A15）。"""
+    try:
+        h, l, c = float(high), float(low), float(close)
+    except (TypeError, ValueError):
+        return None
+    if any(math.isnan(x) for x in (h, l, c)):
+        return None
+    if h <= l:
+        return 0.5
+    return min(1.0, max(0.0, (c - l) / (h - l)))
+
+
+def load_official_ohlc(d: date) -> dict[str, tuple[float, float, float]]:
+    """官方價量 data/official/<d>.csv → {代號: (最高, 最低, 收盤)}；沒有檔案或欄位時回傳空 dict。"""
+    p = _p(config.OFFICIAL_DIR) / f"{d.isoformat()}.csv"
+    if not p.exists():
+        return {}
+    out = {}
+    with open(p, encoding="utf-8-sig", newline="") as f:
+        for r in csv.DictReader(f):
+            try:
+                h, l, c = float(r.get("high") or "nan"), float(r.get("low") or "nan"), float(r.get("close") or "nan")
+            except ValueError:
+                continue
+            if not any(math.isnan(x) for x in (h, l, c)):
+                out[r["code"].strip()] = (h, l, c)
+    return out
+
+
+def build_rows(d: date, universe: list[dict], bars: dict[str, pd.DataFrame],
+               official: dict[str, tuple[float, float, float]] | None = None) -> tuple[list[dict], list[str], list[str]]:
     """組出 d 日的特徵列。bars：{代號: 日線 DataFrame（index 為日期）}。
+    official：{代號: (最高, 最低, 收盤)}，d 日官方價量；有的話 close_pos 用官方值（P-A15）。
 
     只用 d（含）以前的資料。多數股票最新一根不是 d → raise StaleDataError。
     回傳（列, 缺資料代號, 說明）。
@@ -219,6 +275,10 @@ def build_rows(d: date, universe: list[dict], bars: dict[str, pd.DataFrame]) -> 
             notes.append(f"{code}：最新資料停在 {last_dates[code]}（可能暫停交易），以該日計算")
         mkt = bars.get(MARKET_CODE)
         feats = indicators(df, mkt["Close"] if mkt is not None and not mkt.empty else None)
+        if official and code in official and last_dates[code] == d:
+            cp = close_pos(*official[code])
+            if cp is not None:
+                feats["close_pos"] = round(cp, ROUND["close_pos"])
         short = [k for k, x in feats.items() if x is None]
         if short:
             notes.append(f"{code}：只有 {len(df)} 根 K 棒，{len(short)} 個欄位留空（{', '.join(short[:4])}{'…' if len(short) > 4 else ''}）")
@@ -314,7 +374,10 @@ def build(d: date, bars: dict[str, pd.DataFrame] | None = None) -> dict:
         if bars is None:
             bars = download(universe, end=d)
         fetched_at = now_taipei()
-        rows, missing, notes = build_rows(d, universe, bars)
+        official = load_official_ohlc(d)
+        rows, missing, notes = build_rows(d, universe, bars, official)
+        if not official:
+            notes.append(f"沒有 {d} 的官方價量（data/official），close_pos 改用 yfinance K 棒計算")
     except Exception as e:
         _log(d, {}, str(e))
         raise

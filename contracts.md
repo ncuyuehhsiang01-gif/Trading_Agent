@@ -1,10 +1,11 @@
 # 介面約定（contracts.md）
 
-版本：v1.4（2026-10-18）｜狀態：v1.3 B 已確認（A4 PR，A-N16）；v1.4 為 B 的 `b/data-ext`（PR #9）合併後的介面補充與 P-A10 新聞格式提案，待 B 在 A5 PR 確認
+版本：v1.5（2026-10-20）｜狀態：v1.4 B 已確認（10/20）；v1.5 為 B7、B5''、P-A16、A-N27 的補充，待 A 在 `b/news` PR 確認
 修訂：v1.0（10/8）A 起草、B 於 10/9 確認；v1.1（10/13）修正 ① 日期範例（B-N1）、寫明 A／B 檢查分工（B-N3）、M1 預期結果改為實測結果；
 v1.2（10/14）③ 改以 DataPack 為準並列出選填欄位（P-A12、P-A5、B4）、新增 ⑤ 提交紀錄（P-A1）、⑥ B 的流程函式（P-A2）、⑦ run_all 命令列（P-A3）、② 已接受的擴充（P-A4、P-A6、P-A7、P-A8、P-A13）、帳務範例檔、刪除 10-27 舊範例的說明（B-N7）；
 v1.3（10/16）A4 實作：⑤ 已上線、⑥ `features.build` 已實作並寫明 run_all 的呼叫方式、⑦ 新增 `--offline` 與 phase 預設、決策來源介面；② 刪除已確認的「待 B 確認」（B 的 A3 審查建議）；
 v1.4（10/18）B 的 PR #9 合併後補寫：② 上市價量改用 MI_INDEX（可指定日期、自動回補 5 日）、特徵表完整 27 欄（含 P-A14 的 4 欄）、籌碼（P-A8，B9）與市場層（P-A4 縮小版，B11）的格式、撤回基本面（P-A7，策略 v3）、新聞 `data/news/`（P-A10，提議中）；⑥ 新增 `market.build`、`chips.build`
+v1.5（10/20）B7：② 新聞改為已接受並補實作說明（來源、MOPS 網址格式、去重、排程）；⑥ 新增 `news_collect.build`；② 特徵加 P-A15 的 4 欄（B5''）、補 A-N27 定義；籌碼加上櫃依日期回補（P-A16）
 來源：`claude/協作約定.md` 第 5 節。兩者不一致時以本檔為準，並同步更新協作約定。
 變更規則：須 A、B 兩人同意，且與程式、範例檔放在同一個 Pull Request（協作約定第 9.4 節）。
 
@@ -83,15 +84,20 @@ code,date,ret_5d,ret_20d,vol_20d,ma20_gap,volume_ratio
 - 來源資訊格式同上；yfinance 的 authority 為 `vendor`。價格用還原權值價，只用於指標；委託與帳務一律用官方價量。
 - 之後新增特徵欄位時，往右加欄、不改既有欄位，通知對方即可（不算介面變更）。
 
-完整欄位（v1.4 時 27 欄；定義以 `features.py` 開頭說明為準）：
+完整欄位（v1.5 時 31 欄；定義以 `features.py` 開頭說明為準）：
 
 | 群組 | 欄位 |
 | --- | --- |
 | 原有（C1） | `code, date, ret_5d, ret_20d, vol_20d, ma20_gap, volume_ratio` |
 | P-A6（B5） | `ma5, ma20, ma60, ma60_slope_20d, macd_dif, macd_dea, macd_hist, macd_hist_5d_ago, rsi14, plus_di, minus_di, adx14, atr14, atr_pct, chg_1d, gap_flag, avg_trade_value_20d, high_60d` |
 | P-A14（B5'，策略 v3） | `mdd_20d`（20 日最大回撤，≤ 0）、`beta_60d`（60 日日報酬對 TAIEX）、`below_ma60_days`（連續收盤 < MA60 天數）、`trade_days_20d`（近 20 個大盤交易日有成交的天數） |
+| P-A15（B5''） | `close_pos`（收盤位置 =（收盤 − 最低）÷（最高 − 最低），用官方 T-1 OHLC；最高 = 最低時 0.5；官方沒有該股時用 yfinance K 棒）、`ma10`、`up_streak_days`（連續收盤 > 前收的天數，今天沒漲 = 0）、`up_streak_ret`（該段累積報酬 = close ÷ 上漲前一天 close − 1；天數 0 時為 0） |
 
 - MACD(12, 26, 9)，HIST = DIF − DEA（未乘 2）；RSI、ATR、DMI／ADX 用 Wilder 平滑。
+- 定義補充（A-N27）：
+  - `volume_ratio` = 近 5 日均量 ÷ 近 20 日均量，分子、分母都**包含計算日當天**。
+  - `high_60d` = 近 60 個交易日（含當天）的最高「**最高價**」（還原權值），不是最高收盤價。
+  - Wilder 平滑 = `ewm(alpha=1/14, adjust=False)`，以第一筆資料為起點遞迴（不是前 14 筆簡單平均起算）；歷史少於 30 根（RSI、DI、ATR）或 45 根（ADX）時留空，避開起點影響。與看盤軟體（SMA 起算）在歷史很長時差異可忽略。
 - 還原比例 = Adj Close ÷ Close；最新一根 Adj Close 缺漏時沿用前一天的比例（A-N18 修正）。
 
 ### 籌碼 `data/chips/YYYY-MM-DD.csv` 與 `.sources.json`（P-A8，B9）
@@ -103,14 +109,13 @@ code,date,foreign_net_5d,foreign_net_20d,trust_net_5d,trust_net_20d,dealer_net_5
 | 欄位 | 說明 |
 | --- | --- |
 | `foreign_net_5d`、`foreign_net_20d` | 外資（不含外資自營商）買賣超股數，近 5／20 個交易日加總（股，正 = 買超） |
-| `trust_net_*`、`dealer_net_*` | 投信、自營商（自行買賣＋避險），同上 |
+| `trust_net_*`、`dealer_net_*` | 投信、自營商（**自行買賣＋避險合計**；上市取 T86「自營商買賣超股數」、上櫃取「自營商合計」），同上 |
 | `volume_5d`、`volume_20d` | 同期成交股數加總（yfinance 未還原成交量） |
 | `foreign_hold_pct`、`foreign_hold_pct_20d_ago` | 外資及陸資持股比率（小數）；**只有上市**，上櫃留空 |
 | `days_5d`、`days_20d` | 實際有籌碼資料的天數；上櫃只能從開始收集那天累積，讀取端要依天數判斷資料是否足夠 |
 
 - 每日原始資料 `data/chips/daily/YYYY-MM-DD.csv`（`code, market, foreign_net, trust_net, dealer_net, foreign_hold_pct`）。
-- 來源：上市 TWSE T86（可指定日期，自動回補 20 日）＋ MI_QFIIS；上櫃 TPEx OpenAPI（只有最新一天，漏收無法回補）。sources 各一筆（`twse`、`tpex`）。
-- 上櫃欄位名稱尚待 B 以 `python chips.py --probe` 實測（`config.TPEX_3INSTI_URL` 的 TODO）。
+- 來源：上市 TWSE T86（可指定日期，自動回補 20 日）＋ MI_QFIIS；上櫃 TPEx OpenAPI（最新一天；欄位 10/18 已實測）＋ TPEx 網站版依日期查詢（P-A16，自動回補 20 日缺的上櫃日；網址 `config.TPEX_3INSTI_HIST_URLS`，失效時第一天失敗就停、維持只收當天）。sources 各一筆（`twse`、`tpex`）。
 
 ### 市場層 `data/market/YYYY-MM-DD.json`、`.sources.json` 與 `taiex_history.csv`（P-A4 縮小版，B11）
 
@@ -127,7 +132,7 @@ code,date,foreign_net_5d,foreign_net_20d,trust_net_5d,trust_net_20d,dealer_net_5
 - `data/market/taiex_history.csv`：TAIEX 日線（`date, close`），供 `beta_60d` 與 A 的產業相對強弱使用；每次執行整檔覆寫。
 - 來源 yfinance（`^TWII`、`^IXIC`、`^SOX`），authority `vendor`。TAIEX 最新日不是 d → `market.StaleDataError`。
 
-### 新聞 `data/news/YYYY-MM-DD.jsonl`（P-A10，**提議中**，A 起草、待 B 同意後由 B7 實作）
+### 新聞 `data/news/YYYY-MM-DD.jsonl`（P-A10，已接受；B7 `news_collect.py` 實作）
 
 只描述「收到的新聞」，不含任何評分欄位（評分在 A 的 `data/news_scores/`，策略組改評分方式不影響收集格式）。
 
@@ -150,6 +155,11 @@ code,date,foreign_net_5d,foreign_net_20d,trust_net_5d,trust_net_20d,dealer_net_5
 | `category` | str \| null | MOPS 的訊息類別（例：重大訊息、澄清報導）；媒體為 null |
 | `notes` | list[str] | 解析時的提醒 |
 
+- B7 實作補充（v1.5）：
+  - 來源：`mops`（TWSE、TPEx「每日重大訊息」OpenAPI，只保留標的池 150 檔）、`cna`（中央社）、`udn`（經濟日報）、`yahoo_tw`（Yahoo 股市），網址在 `config.NEWS_MOPS_URLS`、`config.NEWS_FEEDS`。
+  - MOPS 的 OpenAPI 沒有單則網址：`url` = API 網址加 `#代號-YYYYMMDD-HHMMSS-主旨雜湊6碼`（每則唯一、重抓不變）；`title` = `代號 簡稱：主旨`；`notes` 記符合條款與事實發生日；主旨含「澄清」時 `category` 為 `澄清報導`，其餘為 `重大訊息`。
+  - 最近 `config.NEWS_DEDUP_DAYS`（3）天檔案已有的 `news_id` 不再寫入，所以同一則新聞只會出現在第一次抓到那天的檔案。
+  - 排程：`scripts/collect_daily.bat`（19:10、07:30）每次收集一次；執行紀錄在 `logs/news_history.csv`。
 - 來源資訊不另存 `.sources.json`：每則新聞本身就是 D-Plan 的一筆 source（`authority`、`url`、`archive_url`、`published_at`、`content_as_of = published_at`、`fetched_at`）。
 - 撤回：基本面 `data/fundamentals/`（P-A7）隨策略 v3 取消（B10 取消）。
 
@@ -302,13 +312,15 @@ ledger.settle(d: date) -> dict            # B4：d = 結算日（下一份 D-Pla
 features.build(d: date) -> dict           # B5：d 日特徵表（已實作；失敗 raise StaleDataError 等）
 market.build(d: date) -> dict             # B11：d 日市場層（失敗 raise market.StaleDataError 等）
 chips.build(d: date) -> dict              # B9：d 日籌碼（自動回補上市 20 日；上櫃欄位對不上時 raise）
+news_collect.build(d: date | None = None) -> dict   # B7：收集一次新聞並附加到 data/news/<d>.jsonl（d = 抓取日，預設今天）
 ```
 
 - 回傳都含 `{"ok": bool, "missing": [...], "files": [路徑], "notes": [訊息]}`；`collect` 另有 `n_total`，`settle` 另有 `state`（介面 ③）。
 - `ok = false` 表示有缺漏但已存檔，run_all 照常繼續並記錄；無法繼續的錯誤一律 raise，由 run_all 捕捉後改走保底。
 - `ledger.settle`：以 DataPack 為準並自算核對；DataPack 不存在時改用自算（`source = self`、`reconciled = false`）；
   `DataPackNotReady` 時 run_all 稍後重試，仍不行改用前一份 ③ 並只交保底版。
-- `market.build`、`chips.build` 目前由 B 的排程（`scripts/collect_daily.bat`，19:10、07:30）執行，run_all 只讀檔；A8 時 run_all 步驟 ③ 也會呼叫（失敗只記錄，A-N20）。
+- `news_collect.build`：`ok = false` 表示有來源失敗（`missing` 例：`["mops:上櫃", "cna"]`），其他來源照常寫入；另回傳 `n_new`、`n_total`。
+- `market.build`、`chips.build`、`news_collect.build` 目前由 B 的排程（`scripts/collect_daily.bat`，19:10、07:30）執行，run_all 只讀檔；A8 時 run_all 步驟 ③ 也會呼叫（失敗只記錄，A-N20）。
 - run_all 的實際呼叫（A4）：
   - `collect(T-1)`、`features.build(T-1)` 失敗只記錄，流程繼續（價格改用其他來源；需要特徵的決策來源改走下一個）。
   - `settle(T-1)` 遇到 `DataPackNotReady` 時重試 `config.SETTLE_RETRIES` 次（間隔 `SETTLE_RETRY_WAIT_SEC` 秒）；

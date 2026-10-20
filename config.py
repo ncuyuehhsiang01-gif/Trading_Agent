@@ -145,7 +145,12 @@ MARKET_HISTORY_MONTHS = 24        # TAIEX 歷史長度（252 日波動率百分�
 CHIPS_DIR = "data/chips"          # ② 籌碼 YYYY-MM-DD.csv 與 .sources.json；每日原始資料在 daily/
 TWSE_T86_URL = "https://www.twse.com.tw/rwd/zh/fund/T86?date={yyyymmdd}&selectType=ALLBUT0999&response=json"          # 上市三大法人（可指定日期）
 TWSE_QFIIS_URL = "https://www.twse.com.tw/rwd/zh/fund/MI_QFIIS?date={yyyymmdd}&selectType=ALLBUT0999&response=json"  # 上市外資持股（可指定日期）
-TPEX_3INSTI_URL = "https://www.tpex.org.tw/openapi/v1/tpex_3insti_daily_trading"   # TODO：上櫃三大法人（只有最新一天；欄位以 --probe 實測確認）
+TPEX_3INSTI_URL = "https://www.tpex.org.tw/openapi/v1/tpex_3insti_daily_trading"   # 上櫃三大法人（只有最新一天；欄位已於 10/18 以 --probe 實測確認）
+TPEX_HIST_BACKFILL = True         # P-A16：上櫃三大法人依日期回補（網站版查詢）；網址失效時改 False 即恢復只收當天
+TPEX_3INSTI_HIST_URLS = (         # 依序試；{slash} = 2026/10/20、{roc} = 115/10/20；以 python chips.py --probe-hist 日期 實測
+    "https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date={slash}&response=json",
+    "https://www.tpex.org.tw/web/stock/3insti/daily_trade/3itrade_hedge_result.php?l=zh-tw&o=json&se=EW&t=D&d={roc}",
+)
 
 # ----- B6 Active Share -----
 ACTIVE_SHARE_CHECK = True         # check_numbers 第 8 項；沒有 ETF 持股資料時自動略過
@@ -157,3 +162,19 @@ MONEYDJ_HOLDINGS_URL = "https://www.moneydj.com/ETF/X/Basic/Basic0007a.xdjhtm?et
 # ----- B8 排程、通知、備份 -----
 NOTIFY_LOG_PATH = "logs/notify.log"          # 所有通知都記在這裡；.env 設 NOTIFY_WEBHOOK_URL 時另外送出（Discord／Slack）
 BACKUP_SUBDIRS = ("data", "logs", "output", "state")   # 每日備份的資料夾；.env 設 BACKUP_DIR（例：Google 雲端硬碟資料夾）
+
+# ----- B7 新聞（P-A10）-----
+NEWS_DIR = "data/news"            # ② 新聞 YYYY-MM-DD.jsonl（檔名 = 抓取當天的日曆日）
+NEWS_LOG_PATH = "logs/news_history.csv"      # 每次收集、每個來源的筆數與成敗
+NEWS_SUMMARY_CHARS = 500          # summary 最多保留的字數（不存全文）
+NEWS_DEDUP_DAYS = 3               # 最近幾天（含當天）的檔案已有的 news_id 不再寫入
+NEWS_MOPS_UNIVERSE_ONLY = True    # 重大訊息只保留標的池 150 檔
+NEWS_MOPS_URLS = {                # 公開資訊觀測站「每日重大訊息」OpenAPI；每個市場依序試，第一個成功的為準
+    "上市": ("https://openapi.twse.com.tw/v1/opendata/t187ap04_L",),
+    "上櫃": ("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap04_O",),   # 上櫃公司每日重大訊息（10/20 依 TPEx swagger 確認）
+}
+NEWS_FEEDS = [                    # (來源代號, RSS／Atom 網址)；同一來源可列多個網址；網址失效時用 python news_collect.py --probe 檢查
+    ("cna", "https://feeds.feedburner.com/rsscna/finance"),                      # 中央社 財經
+    ("udn", "https://money.udn.com/rssfeed/news/1001/5590/5607?ch=money"),       # 經濟日報 證券
+    ("yahoo_tw", "https://tw.stock.yahoo.com/rss?category=tw-market"),           # Yahoo 股市 台股動態
+]
