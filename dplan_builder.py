@@ -122,14 +122,15 @@ def _head_from_files() -> str | None:
 
 
 def get_code_version() -> str:
-    """回傳目前程式版本，格式 `git:<commit 前 7 碼>`；有未 commit 的修改時加上 `-dirty`。
+    """回傳目前程式版本，格式 `git:<commit 前 7 碼>`；已追蹤的檔案有未 commit 的修改時加上 `-dirty`
+    （未追蹤的新檔不算，例如放在 repo 裡的 Excel）。
 
     沒有 git 指令時改讀 .git 檔案（無法判斷是否有未 commit 的修改，不加 `-dirty`）；
     完全讀不到時回傳 `unknown`（run_all 應視為警告）。
     """
     sha = _git("rev-parse", "HEAD")
     if sha:
-        dirty = _git("status", "--porcelain")
+        dirty = _git("status", "--porcelain", "--untracked-files=no")
         return f"git:{sha[:7]}" + ("-dirty" if dirty else "")
     sha = _head_from_files()
     return f"git:{sha[:7]}" if sha else "unknown"

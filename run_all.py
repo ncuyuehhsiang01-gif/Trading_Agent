@@ -195,12 +195,50 @@ def _write_state(state: dict) -> str:
     return str(p)
 
 
+def _no_datapack() -> Path:
+    return _p(config.STATE_DIR) / "_no_datapack_.json"
+
+
+def catch_up_settle(run: DailyRun, settle_fn: Callable) -> None:
+    """帳務斷鏈時（最新一份 ③ 早於 T-1 的前一個交易日，例如試運行少跑一天），依序補結算中間缺的交易日。
+
+    每一天先照常結算（有 DataPack 就用），失敗再改自算；任何一天補不了就停止，交給後面的正常流程處理。
+    """
+    d = run.prev_date
+    latest = _latest_state_before(d)
+    if latest is None or not latest.get("as_of"):
+        return
+    try:
+        last = date.fromisoformat(str(latest["as_of"]))
+        gap = tc.trade_dates_between(last + timedelta(days=1), tc.prev_trade_date(d))
+    except Exception as e:
+        run.note(f"帳務斷鏈檢查失敗（{_short(e)}），略過自動補結算")
+        return
+    if not gap:
+        return
+    if len(gap) > config.SETTLE_CATCHUP_MAX_DAYS:
+        run.note(f"帳務斷鏈：最新帳務是 {last}，缺 {len(gap)} 個交易日，超過自動補結算上限 "
+                 f"{config.SETTLE_CATCHUP_MAX_DAYS} 天；請依序手動執行 python ledger.py --date <日期>")
+        return
+    for x in gap:
+        try:
+            res = settle_fn(x)
+        except Exception:
+            try:
+                res = settle_fn(x, datapack=_no_datapack())
+            except Exception as e2:
+                run.note(f"帳務斷鏈：自動補結算 {x} 失敗（{_short(e2)}），停止補結算")
+                return
+        run.note(f"帳務斷鏈：已自動補結算 {x}（{(res.get('state') or {}).get('source', '')}）")
+
+
 def step_settle(run: DailyRun, settle_fn: Callable | None, sleep: Callable[[float], None]) -> None:
     """取得 T-1 結算後的 ③，存在 run.state。"""
     from ledger import DataPackNotReady
     if settle_fn is None:
         import ledger
         settle_fn = ledger.settle
+    catch_up_settle(run, settle_fn)
     d = run.prev_date
     last = None
     for attempt in range(config.SETTLE_RETRIES + 1):
@@ -220,7 +258,7 @@ def step_settle(run: DailyRun, settle_fn: Callable | None, sleep: Callable[[floa
                 continue
             # 重試仍不行：改用自算帳務（不讀 DataPack）
             try:
-                res = settle_fn(d, datapack=_p(config.STATE_DIR) / "_no_datapack_.json")
+                res = settle_fn(d, datapack=_no_datapack())
                 run.state = res["state"]
                 run.state_source = run.state.get("source", "self")
                 run.steps["settle"] = "SELF"
@@ -249,10 +287,34 @@ def step_settle(run: DailyRun, settle_fn: Callable | None, sleep: Callable[[floa
         return
     if prev.get("as_of") == d.isoformat():      # 今天稍早已結算過 T-1（例如晚上成功、清晨失敗）
         run.state, run.state_source = prev, f"{prev.get('source', '')}（沿用已存的 {d} 帳務）"
+        run.steps["settle"] = "REUSE"
         run.note(f"無法重新結算 {d}（{_short(last)}）；沿用已存的 {d} 帳務")
         return
     run.state, run.state_source, run.state_stale = prev, f"stale:{prev.get('as_of')}", True
     run.note(f"無法結算 {d}（{_short(last)}）；改用 {prev.get('as_of')} 的帳務，今天只交保底版")
+
+
+def first_day_guard(run: DailyRun) -> None:
+    """開賽第一天（T = FIRST_TRADE_DATE）：帳務不是來自 DataPack 時，不接續試運行的自算帳務，一律以全現金起始。
+
+    試運行（10/19–10/25）的持股只是演練；官方帳戶第一天是 10 億元全現金。試運行最後一份 ③ 另存為
+    portfolio_<T-1>.trial.json（run_all 與 ledger 都不會讀），再寫出全現金的 portfolio_<T-1>.json。
+    """
+    if run.trade_date != date.fromisoformat(config.FIRST_TRADE_DATE):
+        return
+    st = run.state or {}
+    if st.get("source") == "datapack" or (st.get("source") == "initial" and not st.get("holdings")):
+        return
+    d = run.prev_date
+    path = _p(config.STATE_DIR) / f"portfolio_{d}.json"
+    trial = path.with_name(f"portfolio_{d}.trial.json")
+    if path.exists() and not trial.exists():
+        trial.write_bytes(path.read_bytes())
+    run.state, run.state_source, run.state_stale = _initial_state(d), "initial", False
+    run.steps["settle"] = "INIT"
+    _write_state(run.state)
+    run.note(f"開賽第一天：帳務不是來自 DataPack（{st.get('source') or '無'}），不接續試運行的持股，以全現金 "
+             f"{config.INITIAL_CAPITAL:,} 元起始" + (f"；試運行帳務另存為 {_rel(trial)}" if trial.exists() else ""))
 
 
 def step_features(run: DailyRun, features_fn: Callable | None) -> None:
@@ -513,6 +575,10 @@ def _kind_of(path: Path, dplan: dict) -> str:
     return kind
 
 
+def _used_vendor_price(dplan: dict) -> bool:
+    return any(s.get("authority") == "vendor" for s in dplan.get("sources") or [])
+
+
 def _order_key(orders: list[dict]) -> list[tuple]:
     return sorted((o["ticker"], o["side"], int(o["shares"]), o.get("decision_ref")) for o in orders)
 
@@ -535,6 +601,10 @@ def morning_recheck(run: DailyRun) -> tuple[str, str | None, dict | None]:
     if _order_key(orders) == _order_key(old.get("orders") or []):
         errs = check_dplan(old, run.state, run.prev_close, fname)
         if not errs:
+            if kind == FALLBACK and _used_vendor_price(old) and not run.price_origin.get("yfinance"):
+                run.note("清晨：股數與昨晚相同，但昨晚的保底版引用了非官方價格（yfinance）；"
+                         "改用官方價格重新產出，讓來源改為官方（需要重繳）")
+                return "rerun", kind, None
             run.note("清晨：用新價格換算的股數與昨晚相同，保留原檔，不需重繳")
             return "keep", kind, old
         run.note(f"清晨：股數相同但昨晚的 D-Plan 已不通過檢查（{len(errs)} 則），重新產出：" + "；".join(errs[:3]))
@@ -612,6 +682,7 @@ def run_daily(now: datetime | None = None, phase: str | None = None, offline: bo
 
     step_collect(run, collect_fn)
     step_settle(run, settle_fn, sleep)
+    first_day_guard(run)
     result = Result(EXIT_NONE, run=run)
     if run.state is not None:
         step_features(run, features_fn)

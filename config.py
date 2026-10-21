@@ -77,7 +77,11 @@ CASH_DECLARE_MAX = 0.24           # 宣告的現金區間上限不超過 24%（�
 
 # ----- A3 保底 Agent（保底 2）-----
 FALLBACK_N_DAY1 = 25              # 第一天等權重買進的檔數（20–30 之間，留緩衝）
-FALLBACK_CASH_TARGET = 0.05       # 第一天與現金修正後的目標現金比
+FALLBACK_CASH_TARGET_DAY1 = 0.06  # A3'：第一天目標現金（選股設計 B7；預算 = min(現金 × 0.94, 現金 − 淨值 × 6%)）
+FALLBACK_CASH_TARGET = 0.05       # 現金修正（委託後現金過高）時回到的目標現金比
+FALLBACK_AS_MAX_SWAPS = 10        # A3'：第一天 Active Share 預檢不足時，最多替換幾檔
+INDUSTRY_MAP_PATH = "industry_map.csv"   # AI 供應鏈 103 檔與 14 個子產業（code,name,market,parent_industry,sub_industry）
+ACTIVE_SHARE_INTERNAL_MIN = 0.20  # 本隊 Active Share 預檢門檻（官方 15%，留緩衝；選股設計 B6）
 FALLBACK_CASH_REPAIR_ABOVE = 0.20 # 委託後預估現金高於此值時，平均加碼回到目標現金
 FALLBACK_TRIM_BUFFER = 0.005      # 減碼或加碼時與個股上限保留的距離
 FALLBACK_TRIM_AT_OVERWEIGHT_DAYS = 4   # 漲價超限連續達此天數就減碼（官方寬限 5 個交易日）
@@ -89,6 +93,7 @@ FALLBACK_MODEL_VERSION = "rule-based-fallback"
 FIRST_TRADE_DATE = "2026-10-27"             # 初賽第一個交易日；T 不晚於此日且完全沒有帳務時，以全現金起始
 SETTLE_RETRIES = 2                          # ledger.settle 遇到 DataPackNotReady 時的重試次數
 SETTLE_RETRY_WAIT_SEC = 120                 # 每次重試前等待的秒數
+SETTLE_CATCHUP_MAX_DAYS = 5                 # 帳務斷鏈時自動補結算的交易日數上限（超過就請人工依序執行 ledger.py --date）
 MORNING_BEFORE = "12:00"                    # 沒有指定 --phase 時，此時間以前視為清晨（morning）
 RUN_HISTORY_PATH = "logs/run_history.csv"   # 每次執行的紀錄
 SUBMISSIONS_PATH = "logs/submissions.csv"   # 介面 ⑤ 提交紀錄
