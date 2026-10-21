@@ -198,6 +198,41 @@ def load_official_volume(d: date) -> dict[str, float | None]:
     return {c: _num(r.get("trade_volume")) for c, r in _read_csv_by_code(p).items()}
 
 
+def load_news_scores(d: date, scores_dir: str | Path | None = None) -> tuple[dict[str, float | None], str, list[str]]:
+    """讀 B13 的新聞分數 data/news_scores/{d}.csv 與 {d}.meta.json（P-A18，contracts v1.7）。
+
+    回傳（{代號: news_score}, 狀態, notes）：
+    - 狀態 ok／partial：照用；列的 status = no_news → 0、llm_failed → None（當作沒有資料，不加不扣）
+    - csv 不存在或 meta status = failed → ({}, "missing"／"failed", notes)：新聞權重 0（由 score_day 處理）
+    """
+    base = _p(scores_dir or getattr(config, "NEWS_SCORES_DIR", "data/news_scores"))
+    csv_p, meta_p = base / f"{d.isoformat()}.csv", base / f"{d.isoformat()}.meta.json"
+    meta = {}
+    if meta_p.exists():
+        try:
+            meta = json.loads(meta_p.read_text(encoding="utf-8-sig"))
+        except (OSError, json.JSONDecodeError):
+            meta = {}
+    status = str(meta.get("status") or ("ok" if csv_p.exists() else "missing"))
+    if status == "failed":
+        return {}, "failed", [f"{d} 的新聞分數 meta 狀態為 failed：新聞權重 0，其餘依比例放大"]
+    if not csv_p.exists():
+        return {}, "missing", [f"沒有 {d} 的新聞分數（{csv_p.parent.name}/{csv_p.name}）：新聞權重 0，其餘依比例放大"]
+    out: dict[str, float | None] = {}
+    n_failed = 0
+    for c, r in _read_csv_by_code(csv_p).items():
+        st = (r.get("status") or "ok").strip()
+        if st == "llm_failed":
+            out[c], n_failed = None, n_failed + 1
+        elif st == "no_news":
+            out[c] = 0.0
+        else:
+            out[c] = _num(r.get("news_score"))
+    notes = [f"新聞分數 {d}：狀態 {status}、{sum(1 for v in out.values() if v)} 檔有分數"
+             + (f"、{n_failed} 檔評分失敗（當作沒有資料）" if n_failed else "")]
+    return out, status, notes
+
+
 def load_news_items(d: date, days: int = 7, ahead: int = 4) -> list[dict]:
     """d 前 days 天到 d 後 ahead 天的新聞檔（data/news/YYYY-MM-DD.jsonl，檔名 = 抓取日）。
 
@@ -661,9 +696,19 @@ def score_day(d: date, *, features: dict | None = None, chips: dict | None = Non
     mkt = market if market is not None else load_market(d)
     vol = official_volume if official_volume is not None else load_official_volume(d)
     S = P.strategy
-    mode = S["news"]["mode"]
-    news_scores = news_scores or {}
+    mode = S["news"]["mode"] or "off"
+    if mode is False:
+        mode = "off"
     notes = []
+    news_status = "given" if news_scores is not None else "off"
+    if news_scores is None and mode != "off":
+        news_scores, news_status, nn = load_news_scores(d)
+        notes += nn
+    news_scores = news_scores or {}
+    if mode == "on" and not news_scores:
+        notes.append("新聞模式 on，但沒有可用的新聞分數：今天新聞權重 0")
+        mode = "on_missing"            # 權重比照 off（_news_weights 只有 "on" 才計入新聞）
+    use_news = mode == "on"
     if not chips_d:
         notes.append(f"沒有 {d} 的籌碼資料（data/chips/）：籌碼分為 N/A，產業與個股的籌碼權重依比例放大")
     if not mkt:
@@ -715,11 +760,12 @@ def score_day(d: date, *, features: dict | None = None, chips: dict | None = Non
         sub = info["sub_industry"]
         tech = score_technical(r, sub_r20[sub], taiex20, P)
         chs = score_chips(chips_d.get(c), info["market"], P)
-        ns = news_scores.get(c) if mode != "off" else None
-        news_ok = ns is None or ns > S["eligibility"]["news_score_min"]
+        ns = news_scores.get(c) if mode != "off" else None       # shadow 只記錄，不影響選股
+        ns_used = ns if use_news else None
+        news_ok = ns_used is None or ns_used > S["eligibility"]["news_score_min"]
         rb, rb_why = rebound_score(r, regime["label"], news_ok, c in mops, P)
         v = vol.get(c) if vol else None
-        elig = eligibility(r, d, None if not vol else (v is not None and v > 0), liq[c], ns, mops.get(c), P)
+        elig = eligibility(r, d, None if not vol else (v is not None and v > 0), liq[c], ns_used, mops.get(c), P)
         stocks[c] = {
             "code": c, "name": info["name"], "market": info["market"], "sub_industry": sub,
             "tech": tech, "chips": chs, "risk": risk[c], "news_score": ns,
@@ -780,7 +826,7 @@ def score_day(d: date, *, features: dict | None = None, chips: dict | None = Non
     return {"date": d.isoformat(), "params_version": {"strategy": S.get("version"),
                                                       "technical": P.technical.get("version"),
                                                       "risk": P.risk.get("version")},
-            "news_mode": mode, "regime": regime, "taiex_ret_20d": _r(taiex20, 4), "taiex_ret_5d": _r(taiex5, 4),
+            "news_mode": mode, "news_status": news_status, "regime": regime, "taiex_ret_20d": _r(taiex20, 4), "taiex_ret_5d": _r(taiex5, 4),
             "industries": industries, "stocks": stocks, "mops_negative": mops, "notes": notes}
 
 

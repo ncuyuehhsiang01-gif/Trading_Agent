@@ -5,7 +5,14 @@
 """
 from datetime import date
 
+import copy
+import csv
+import json
+from pathlib import Path
+
 import pytest
+
+import config
 
 import scoring as sc
 
@@ -331,3 +338,87 @@ def test_save_scores_roundtrip(tmp_path):
     import json
     back = json.loads(open(path, encoding="utf-8").read())
     assert back["date"] == D.isoformat() and len(back["stocks"]) == 15
+
+
+# ---------------------------------------------------------------- 新聞分數（B13，P-A18）
+
+def _write_news_scores(tmp_path, rows, status="ok", meta=True):
+    d = tmp_path / "news_scores"
+    d.mkdir(exist_ok=True)
+    if rows is not None:
+        with open(d / f"{D.isoformat()}.csv", "w", encoding="utf-8", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["code", "news_score", "n_items", "n_events", "top_item_ids", "status"])
+            for r in rows:
+                w.writerow(r)
+    if meta:
+        (d / f"{D.isoformat()}.meta.json").write_text(json.dumps({"status": status}), encoding="utf-8")
+    return d
+
+
+def test_load_news_scores_statuses(tmp_path):
+    d = _write_news_scores(tmp_path, [("2330", 58.5, 3, 1, "ev:a:2330", "ok"), ("2454", 0, 0, 0, "", "no_news"),
+                                      ("3661", 0, 1, 1, "", "llm_failed")], status="partial")
+    out, st, notes = sc.load_news_scores(D, d)
+    assert st == "partial" and out == {"2330": 58.5, "2454": 0.0, "3661": None}
+    assert "1 檔評分失敗" in notes[0]
+
+
+def test_load_news_scores_missing_or_failed(tmp_path):
+    assert sc.load_news_scores(D, tmp_path / "none")[:2] == ({}, "missing")
+    d = _write_news_scores(tmp_path, [("2330", 50, 1, 1, "", "ok")], status="failed")
+    out, st, notes = sc.load_news_scores(D, d)
+    assert out == {} and st == "failed" and "failed" in notes[0]
+
+
+def test_load_news_scores_sample_fixture():
+    import shutil, tempfile
+    with tempfile.TemporaryDirectory() as t:
+        shutil.copy(Path(__file__).parent / "fixtures" / "contracts" / "news_scores_sample.csv",
+                    Path(t) / f"{D.isoformat()}.csv")
+        out, st, _ = sc.load_news_scores(D, t)
+    assert st == "ok" and out["2330"] == pytest.approx(58.56) and out["3661"] == 0.0
+
+
+def _params_news(mode):
+    P = copy.deepcopy(sc.load_params())
+    P.strategy["news"]["mode"] = mode
+    return P
+
+
+def test_news_on_uses_scores_and_eligibility():
+    imap, feats = _universe()
+    ns = {c: 0.0 for c in imap}
+    ns.update({"S10": 80.0, "S11": -70.0})
+    res = sc.score_day(D, features=feats, chips={}, market={}, official_volume={}, news_items=[], industry_map=imap,
+                       news_scores=ns, params=_params_news("on"))
+    st = res["stocks"]
+    assert res["news_mode"] == "on" and st["S10"]["ai_parts"]["news"] == 90.0
+    assert any("news_score" in f for f in st["S11"]["eligibility_fails"])           # ≤ −60 不買
+    s1 = next(it for it in res["industries"] if it["sub_industry"] == "S1")
+    assert s1["parts"]["news"] is not None
+
+
+def test_news_shadow_does_not_change_selection():
+    imap, feats = _universe()
+    ns = {c: -90.0 for c in imap}
+    base = sc.score_day(D, features=feats, chips={}, market={}, official_volume={}, news_items=[], industry_map=imap,
+                        params=_params_news("off"))
+    sh = sc.score_day(D, features=feats, chips={}, market={}, official_volume={}, news_items=[], industry_map=imap,
+                      news_scores=ns, params=_params_news("shadow"))
+    assert sh["stocks"]["S10"]["news_score"] == -90.0                                 # 有記錄
+    for c in imap:
+        assert sh["stocks"][c]["ai_momentum"] == base["stocks"][c]["ai_momentum"]
+        assert sh["stocks"][c]["eligibility_fails"] == base["stocks"][c]["eligibility_fails"]
+
+
+def test_news_on_but_missing_file_drops_weight(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "NEWS_SCORES_DIR", str(tmp_path / "nothing"))
+    imap, feats = _universe()
+    res = sc.score_day(D, features=feats, chips={}, market={}, official_volume={}, news_items=[], industry_map=imap,
+                       params=_params_news("on"))
+    assert res["news_mode"] == "on_missing" and res["news_status"] == "missing"
+    p = res["stocks"]["S10"]["ai_parts"]
+    assert res["stocks"]["S10"]["ai_momentum"] == pytest.approx(0.5 * p["tech"] + 0.25 * p["industry"] + 0.25 * p["risk"],
+                                                               abs=0.01)
+    assert any("沒有可用的新聞分數" in n for n in res["notes"])
