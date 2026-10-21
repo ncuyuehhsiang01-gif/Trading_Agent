@@ -181,7 +181,7 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
 
     # ---- 事實層 ----
     new_codes = [c for c in a.shares if c not in holdings]
-    news_on = scores.get("news_mode", "off") != "off"
+    news_on = scores.get("news_mode", "off") == "on"          # 只有新聞真的計分時才引用新聞事實（shadow 不引用）
     reserve = max(config.OBS_RESERVED, len(scores.get("industries") or []) + (config.OBS_NEWS_MAX if news_on else 0))
     facts = obs.build_facts(run.trade_date, state, prev_close, run.price_sources, run.price_ref,
                             candidates=new_codes, features_path=run.features_path,
