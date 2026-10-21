@@ -12,13 +12,17 @@ D-Plan 的 observations 只准放「可核對的事實」（官方 schema：禁�
 - N/A 不寫入：空白、NaN、inf 的指標直接略過（JSON 不允許 NaN）；整檔沒有數值的股票不產生
 - 數量：持股一定先放；候選股依傳入順序放到名額用完為止，留 config.OBS_RESERVED 筆給市場層等其他事實
 - source_ref 只引用該筆數字真正的來源：價格的來源（官方／DataPack／yfinance）、特徵表（vendor）、
-  帳務來自 DataPack 時另加 DataPack 來源
+  籌碼（twse／tpex）、帳務來自 DataPack 時另加 DataPack 來源
+- A5'：市場層（TAIEX、美股前一晚）一筆 O_market；個股事實加三大法人與外資持股；
+  子產業與新聞事實由呼叫端用 add_source／add 加入（名額由 reserve 預留）
 
 主要函式
     build_facts(trade_date, state, prev_close, price_sources, ...) -> Facts
     for_run(run, candidates=None) -> Facts          # run_all.DailyRun 的便利包裝
     default_candidates(universe, prev_close, features, exclude=(), limit=...) -> list[str]
     load_features(path) -> (每檔指標, 來源, 資料日期)
+    load_market(path) -> (市場層數值, 來源)；load_chips(path) -> (每檔籌碼, 來源, 資料日期)
+    load_news_items(path) -> list[dict]；add_news(facts, items, codes, ...) -> {代號: [obs_id]}
     check_facts(facts) -> list[str]                  # 數量、型別、長度的自我檢查（空清單 = 通過）
 """
 from __future__ import annotations
@@ -36,6 +40,11 @@ import config
 _ROOT = Path(__file__).resolve().parent
 OFFICIAL_AUTHORITIES = ("twse", "tpex")
 OFFICIAL_EXTRA = ("trade_volume", "trade_value", "vwap", "open", "high", "low")
+MARKET_KEYS = ("taiex_close", "taiex_chg_1d", "taiex_ret_5d", "taiex_ret_20d", "taiex_ma20", "taiex_ma20_gap",
+               "taiex_vol_20d", "taiex_vol_pct_252", "nasdaq_ret_1d", "sox_ret_1d")
+CHIPS_KEYS = ("foreign_net_5d", "foreign_net_20d", "trust_net_5d", "trust_net_20d", "dealer_net_5d", "dealer_net_20d",
+              "volume_5d", "volume_20d", "foreign_hold_pct", "foreign_hold_pct_20d_ago")
+NEWS_VALUE_KEYS = ("item_score", "D", "I", "N", "T", "H")
 STATEMENT_MAX = 500
 
 # statement 裡怎麼寫各指標（其他指標只放在 values）
@@ -135,6 +144,60 @@ def load_features(path) -> tuple[dict[str, dict], list[dict], str | None]:
     return rows, sources, day
 
 
+def _load_sources(p: Path) -> list[dict]:
+    s = p.with_suffix(".sources.json")
+    return json.loads(s.read_text(encoding="utf-8-sig")) if s.exists() else []
+
+
+def load_market(path) -> tuple[dict, list[dict]]:
+    """讀市場層 data/market/d.json 與 .sources.json；回傳（{欄位: 數值}（已去掉 N/A）＋ us_date, 來源）。"""
+    p = _p(path)
+    if not p.exists():
+        return {}, []
+    raw = json.loads(p.read_text(encoding="utf-8-sig"))
+    vals = {k: n for k in MARKET_KEYS if (n := _num(raw.get(k))) is not None}
+    if vals and raw.get("us_date"):
+        vals["us_date"] = str(raw["us_date"])
+    return vals, _load_sources(p)
+
+
+def load_chips(path) -> tuple[dict[str, dict], list[dict], str | None]:
+    """讀籌碼 data/chips/d.csv 與 .sources.json；回傳（{代號: {欄位: 數值}}, 來源, 資料日期）。"""
+    p = _p(path)
+    if not p.exists():
+        return {}, [], None
+    rows, day = {}, None
+    with open(p, encoding="utf-8-sig", newline="") as f:
+        for r in csv.DictReader(f):
+            code = (r.get("code") or "").strip()
+            if not code:
+                continue
+            day = day or (r.get("date") or "").strip() or None
+            vals = {k: n for k in CHIPS_KEYS if (n := _num(r.get(k))) is not None}
+            if vals:
+                rows[code] = vals
+    return rows, _load_sources(p), day
+
+
+def load_news_items(path) -> list[dict]:
+    """讀 B13 的 data/news_scores/{d}_items.jsonl（P-A18）；檔案不存在回傳空清單，壞掉的行略過。"""
+    p = _p(path)
+    if not p.exists():
+        return []
+    out = []
+    for line in p.read_text(encoding="utf-8-sig").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            it = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(it, dict) and it.get("code") and it.get("url") and it.get("title"):
+            out.append(it)
+    return out
+
+
 def load_official_extra(path) -> dict[str, dict]:
     """官方價量的成交量、成交金額、均價、開高低（沒有的欄位略過）。"""
     p = _p(path)
@@ -159,6 +222,11 @@ class Facts:
     stock_obs: dict[str, str] = field(default_factory=dict)    # 代號 → obs_id
     coverage_obs: str = ""
     portfolio_obs: str = ""
+    market_obs_id: str = ""                                    # A5'：市場層（TAIEX、美股）
+    feature_src: str | None = None                             # 特徵表的暫時來源 ID（子產業事實引用）
+    market_src: str | None = None                              # 市場層的暫時來源 ID
+    group_obs: dict[str, str] = field(default_factory=dict)    # 子產業名稱 → obs_id（呼叫端加入）
+    news_obs: dict[str, list[str]] = field(default_factory=dict)   # 代號 → 新聞事實 obs_id
     stock_values: dict[str, dict] = field(default_factory=dict)  # 代號 → 寫進 values 的數值（評分引擎可直接讀）
     omitted: list[str] = field(default_factory=list)           # 名額不足沒放進去的候選股
     notes: list[str] = field(default_factory=list)
@@ -166,7 +234,17 @@ class Facts:
 
     @property
     def market_obs(self) -> list[str]:
-        return [o for o in (self.coverage_obs, self.portfolio_obs) if o]
+        return [o for o in (self.market_obs_id, self.coverage_obs, self.portfolio_obs) if o]
+
+    def add_source(self, src: dict) -> str:
+        """加入一筆來源（src 要有 source_id）；同 ID 已存在就直接回傳；超過上限 raise ValueError。"""
+        sid = src["source_id"]
+        if any(s["source_id"] == sid for s in self.sources):
+            return sid
+        if len(self.sources) >= config.MAX_SOURCES:
+            raise ValueError(f"sources 已達上限 {config.MAX_SOURCES} 筆，無法加入 {sid}")
+        self.sources.append(dict(src))
+        return sid
 
     def refs_for(self, code: str) -> list[str]:
         """推論引用某檔股票時建議的 premise_refs：該股事實＋組合現況。"""
@@ -218,6 +296,8 @@ def build_facts(trade_date: date,
                 features_path=None,
                 official_path=None,
                 universe: list[dict] | None = None,
+                chips_path=None,
+                market_path=None,
                 max_observations: int | None = None,
                 reserve: int | None = None) -> Facts:
     """產生事實層。
@@ -227,6 +307,7 @@ def build_facts(trade_date: date,
       沒有 price_ref 的代號依市場對應 twse／tpex 來源
     - candidates：要放進事實層的非持股代號，依優先順序（評分引擎排序後的結果）
     - features_path：特徵表 data/features/{T-1}.csv；official_path：官方價量 data/official/{T-1}.csv
+    - chips_path：籌碼 data/chips/{T-1}.csv；market_path：市場層 data/market/{T-1}.json（A5'，選填）
     """
     max_obs = config.MAX_OBSERVATIONS if max_observations is None else max_observations
     reserve = config.OBS_RESERVED if reserve is None else reserve
@@ -272,6 +353,22 @@ def build_facts(trade_date: date,
         src = {k: v for k, v in feat_sources[0].items() if k != "source_id"}
         feat_id = src["source_id"] = "src_features"
         facts.sources.append(src)
+        facts.feature_src = feat_id
+
+    chips, chip_src_by_auth = {}, {}
+    if chips_path is not None:
+        chips, chip_sources, chip_day = load_chips(chips_path)
+        if chips and chip_day and as_of and chip_day != as_of:
+            facts.notes.append(f"籌碼檔日期 {chip_day} 不是 T-1（{as_of}），不使用籌碼")
+            chips = {}
+        if chips and not chip_sources:
+            facts.notes.append("籌碼檔沒有來源資訊（.sources.json），不使用籌碼")
+            chips = {}
+        for i, s in enumerate(chip_sources if chips else []):
+            src = {k: v for k, v in s.items() if k != "source_id"}
+            src["source_id"] = f"src_chips_{s.get('authority') or i + 1}"
+            facts.sources.append(src)
+            chip_src_by_auth.setdefault(s.get("authority"), src["source_id"])
 
     dp_id = None
     if state.get("source") == "datapack":
@@ -310,6 +407,34 @@ def build_facts(trade_date: date,
         f"持股 {len(holdings)} 檔，依{word}計算股票市值 {stock_value:,.0f} 元"
         + (f"（{', '.join(missing_px)} 沒有收盤價，未計入）" if missing_px else ""),
         port_vals, port_refs)
+
+    # --- 市場層（A5'）---
+    if market_path is not None:
+        mkt, mkt_sources = load_market(market_path)
+        nums = {k: v for k, v in mkt.items() if k in MARKET_KEYS}
+        if nums and not mkt_sources:
+            facts.notes.append("市場層沒有來源資訊（.sources.json），不寫入市場事實")
+        elif nums:
+            src = {k: v for k, v in mkt_sources[0].items() if k != "source_id"}
+            src["source_id"] = facts.market_src = "src_market"
+            facts.sources.append(src)
+            parts = []
+            if "taiex_close" in nums:
+                parts.append(f"加權指數 {as_of} 收盤 {nums['taiex_close']:,.2f}"
+                             + (f"（當日 {_pct(nums['taiex_chg_1d'], True)}）" if "taiex_chg_1d" in nums else ""))
+            for k, label in (("taiex_ret_5d", "近 5 日"), ("taiex_ret_20d", "近 20 日"), ("taiex_ma20_gap", "距 MA20")):
+                if k in nums:
+                    parts.append(f"{label} {_pct(nums[k], True)}")
+            if "taiex_vol_20d" in nums:
+                parts.append(f"20 日年化波動 {_pct(nums['taiex_vol_20d'])}"
+                             + (f"（近 252 日百分位 {nums['taiex_vol_pct_252'] * 100:.0f}）"
+                                if "taiex_vol_pct_252" in nums else ""))
+            us = [f"{label} {_pct(nums[k], True)}" for k, label in (("nasdaq_ret_1d", "NASDAQ"), ("sox_ret_1d", "費城半導體"))
+                  if k in nums]
+            if us:
+                parts.append(f"美股 {mkt.get('us_date', '前一晚')}：" + "、".join(us))
+            facts.market_obs_id = facts.add("O_market", "market", "；".join(parts) or "市場層數值", nums,
+                                            [facts.market_src])
     if missing_px:
         facts.notes.append(f"以下持股沒有 T-1 收盤價，沒有產生個股事實：{', '.join(missing_px)}")
 
@@ -345,6 +470,18 @@ def build_facts(trade_date: date,
             vals.update(ex)
             if "trade_value" in ex:
                 text += f"；成交金額 {ex['trade_value'] / 1e8:,.1f} 億元"
+        cv = chips.get(code) or {}
+        csrc = chip_src_by_auth.get("twse" if markets.get(code) == "上市" else "tpex" if markets.get(code) == "上櫃"
+                                    else None)
+        if cv and csrc:
+            vals.update(cv)
+            flows = [f"{label} {cv[k] / config.LOT_SIZE:+,.0f} 張" for k, label in
+                     (("foreign_net_5d", "外資"), ("trust_net_5d", "投信"), ("dealer_net_5d", "自營商")) if k in cv]
+            if flows:
+                text += "；三大法人 5 日淨買超 " + "、".join(flows)
+            if "foreign_hold_pct" in cv:
+                text += f"；外資持股 {_pct(cv['foreign_hold_pct'])}"
+            refs.append(csrc)
         fv = feats.get(code) or {}
         if fv and feat_id:
             for k, v in fv.items():
@@ -363,6 +500,56 @@ def build_facts(trade_date: date,
     used = {r for o in facts.observations for r in o["source_ref"]}
     facts.sources = [s for s in facts.sources if s["source_id"] in used]
     return facts
+
+
+def _news_source(it: dict, sid: str) -> dict:
+    src_name = str(it.get("source") or "")
+    authority = "mops" if src_name.lower() == "mops" or str(it.get("source_type") or "") == "mops" else "media"
+    src = {"source_id": sid, "authority": authority,
+           "name": f"{src_name}：{it.get('title', '')}"[:300], "url": it.get("archive_url") or it["url"]}
+    for k in ("published_at", "fetched_at"):
+        if it.get(k):
+            src["content_as_of" if k == "published_at" else k] = it[k]
+    return src
+
+
+def add_news(facts: Facts, items: list[dict], codes, max_items: int | None = None,
+             per_code: int | None = None) -> dict[str, list[str]]:
+    """把新聞事實加進 facts（A5'；B13 的 _items.jsonl）。
+
+    - codes：要引用新聞的股票，依優先順序（例如當天有買賣的股票在前）；每檔依 |item_score| 由大到小取 per_code 則
+    - 總數不超過 max_items（config.OBS_NEWS_MAX）、observations 與 sources 的剩餘名額
+    - statement 只放標題、來源、時間與 B13 的摘要（只根據新聞內容）；values 放 D、I、N、T、H 與單則分數
+    回傳 {代號: [obs_id]}，同時記在 facts.news_obs。
+    """
+    max_items = config.OBS_NEWS_MAX if max_items is None else max_items
+    per_code = config.OBS_NEWS_PER_STOCK if per_code is None else per_code
+    by_code: dict[str, list[dict]] = {}
+    for it in items:
+        by_code.setdefault(str(it["code"]), []).append(it)
+    out: dict[str, list[str]] = {}
+    n = 0
+    queue = []
+    for code in dict.fromkeys(map(str, codes)):
+        picks = sorted(by_code.get(code, []), key=lambda x: (-abs(_num(x.get("item_score")) or 0), str(x.get("item_id"))))
+        queue += [(code, it) for it in picks[:per_code]]
+    for code, it in queue:
+        if n >= max_items or facts.remaining() <= 0 or len(facts.sources) >= config.MAX_SOURCES:
+            break
+        vals = {k: v for k in NEWS_VALUE_KEYS if (v := _num(it.get(k))) is not None}
+        if not vals:
+            continue
+        key = str(it.get("item_id") or it.get("content_hash") or n)
+        sid = facts.add_source(_news_source(it, f"src_news_{key}"))
+        when = str(it.get("published_at") or "")[:16].replace("T", " ")
+        text = (f"{code}：{it['title']}（{it.get('source', '')}，{when}）"
+                + (f"。摘要：{it['summary']}" if it.get("summary") else ""))
+        oid = facts.add(f"O_news_{key}_{code}", "news", text, vals, [sid])
+        out.setdefault(code, []).append(oid)
+        n += 1
+    for c, ids in out.items():
+        facts.news_obs.setdefault(c, []).extend(ids)
+    return out
 
 
 def for_run(run, candidates=None) -> Facts:

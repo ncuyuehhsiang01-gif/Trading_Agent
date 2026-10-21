@@ -235,3 +235,126 @@ def test_for_run(hold, monkeypatch, tmp_path):
     assert set(state["holdings"]) <= set(f.stock_obs)
     assert "trade_value" in f.stock_values["2330"]
     assert len(f.observations) <= config.MAX_OBSERVATIONS - config.OBS_RESERVED
+
+
+# ---------------------------------------------------------------- A5'：市場層、籌碼、新聞
+
+MARKET = {"taiex_close": 23412.5, "taiex_chg_1d": -0.0062, "taiex_ret_5d": 0.012, "taiex_ret_20d": 0.034,
+          "taiex_ma20": 23050.1, "taiex_ma20_gap": 0.0157, "taiex_vol_20d": 0.18, "taiex_vol_pct_252": 0.64,
+          "nasdaq_ret_1d": 0.004, "sox_ret_1d": None, "us_date": "2026-10-26"}
+MARKET_SRC = [{"authority": "vendor", "name": "Yahoo Finance 指數日線（^TWII、^IXIC、^SOX）",
+               "url": "https://finance.yahoo.com/", "content_as_of": "2026-10-27T13:30:00+08:00"}]
+CHIPS_SRC = [{"authority": "twse", "name": "TWSE 三大法人買賣超日報（T86）與外資持股（MI_QFIIS）",
+              "url": "https://www.twse.com.tw/rwd/zh/fund/T86", "content_as_of": "2026-10-27T13:30:00+08:00"},
+             {"authority": "tpex", "name": "TPEx 上櫃三大法人買賣明細",
+              "url": "https://www.tpex.org.tw/openapi/v1/tpex_3insti_daily_trading",
+              "content_as_of": "2026-10-27T13:30:00+08:00"}]
+
+
+def write_market(tmp_path, day, data=MARKET, sources=MARKET_SRC):
+    tmp_path = tmp_path / "market"            # 和特徵表的 .sources.json 分開資料夾（實際也在 data/market/）
+    tmp_path.mkdir(exist_ok=True)
+    out = tmp_path / f"{day}.json"
+    out.write_text(json.dumps(data), encoding="utf-8")
+    if sources is not None:
+        (tmp_path / f"{day}.sources.json").write_text(json.dumps(sources, ensure_ascii=False), encoding="utf-8")
+    return out
+
+
+def write_chips(tmp_path, day, codes, row_day=None):
+    out = tmp_path / f"chips_{day}.csv"
+    with open(out, "w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["code", "date"] + list(obs.CHIPS_KEYS) + ["days_5d", "days_20d"])
+        for i, c in enumerate(codes):
+            w.writerow([c, row_day or day, -82109081 + i, -1.2e8, 9659975, "", 8232802, 18387495,
+                        145782712, 468151486, 0.6866, 0.6922, 5, 20])
+    (tmp_path / f"chips_{day}.sources.json").write_text(json.dumps(CHIPS_SRC, ensure_ascii=False), encoding="utf-8")
+    return out
+
+
+def test_market_fact(hold, tmp_path):
+    state, pc, srcs, feats, off = hold
+    mk = write_market(tmp_path, "2026-10-27")
+    f = obs.build_facts(date(2026, 10, 28), state, pc, srcs, features_path=feats, official_path=off, market_path=mk)
+    assert obs.check_facts(f) == [] and _all_values_finite(f)
+    o = next(x for x in f.observations if x["obs_id"] == "O_market")
+    assert f.market_obs[0] == "O_market" and o["topic"] == "market"
+    assert o["values"]["taiex_close"] == 23412.5 and "sox_ret_1d" not in o["values"] and "us_date" not in o["values"]
+    assert "加權指數 2026-10-27 收盤 23,412.50" in o["statement"] and "美股 2026-10-26" in o["statement"]
+    assert next(s for s in f.sources if s["source_id"] == "src_market")["authority"] == "vendor"
+    assert o["source_ref"] == ["src_market"]
+
+
+def test_market_without_sources_not_used(hold, tmp_path):
+    state, pc, srcs, feats, off = hold
+    mk = write_market(tmp_path, "2026-10-27", sources=None)
+    f = obs.build_facts(date(2026, 10, 28), state, pc, srcs, features_path=feats, official_path=off, market_path=mk)
+    assert not f.market_obs_id and "O_market" not in {o["obs_id"] for o in f.observations}
+    assert any("市場層沒有來源資訊" in n for n in f.notes)
+
+
+def test_chips_in_stock_facts(hold, tmp_path):
+    state, pc, srcs, feats, off = hold
+    ch = write_chips(tmp_path, "2026-10-27", ["2330", "6488"])
+    f = obs.build_facts(date(2026, 10, 28), state, pc, srcs, candidates=["6488"], features_path=feats,
+                        official_path=off, chips_path=ch)
+    assert obs.check_facts(f) == [] and _all_values_finite(f)
+    v = f.stock_values["2330"]
+    assert v["foreign_net_5d"] == -82109081 and "trust_net_20d" not in v and "days_5d" not in v
+    o = next(x for x in f.observations if x["obs_id"] == "O_2330")
+    assert "src_chips_twse" in o["source_ref"] and "外資 -82,109 張" in o["statement"]
+    o2 = next(x for x in f.observations if x["obs_id"] == "O_6488")
+    assert "src_chips_tpex" in o2["source_ref"]
+    assert {"src_chips_twse", "src_chips_tpex"} <= {s["source_id"] for s in f.sources}
+
+
+def test_chips_wrong_date_not_used(hold, tmp_path):
+    state, pc, srcs, feats, off = hold
+    ch = write_chips(tmp_path, "2026-10-27", ["2330"], row_day="2026-10-26")
+    f = obs.build_facts(date(2026, 10, 28), state, pc, srcs, features_path=feats, official_path=off, chips_path=ch)
+    assert "foreign_net_5d" not in f.stock_values["2330"]
+    assert not any(s["source_id"].startswith("src_chips") for s in f.sources)
+    assert any("籌碼檔日期" in n for n in f.notes)
+
+
+def _news(code, k, score, source="經濟日報"):
+    return {"item_id": f"n{code}{k}", "code": code, "title": f"{code} 測試新聞 {k}", "url": f"https://example.com/{code}/{k}",
+            "source": source, "published_at": "2026-10-27T10:15:00+08:00", "fetched_at": "2026-10-27T19:05:00+08:00",
+            "D": 1, "I": 60, "N": 50, "T": 70, "H": 40, "item_score": score, "summary": "公司公告第三季營收創新高"}
+
+
+def test_add_news_limits_and_valid_dplan(hold, tmp_path):
+    state, pc, srcs, feats, off = hold
+    f = obs.build_facts(date(2026, 10, 28), state, pc, srcs, features_path=feats, official_path=off)
+    items = ([_news("2330", k, s) for k, s in ((1, 10), (2, -80), (3, 50))]
+             + [_news("2454", 1, 20, source="mops")] + [_news("2308", k, 5) for k in range(5)])
+    out = obs.add_news(f, items, ["2454", "2330", "2308"], max_items=4, per_code=2)
+    assert out["2454"] and len(out["2330"]) == 2 and len(out["2308"]) == 1      # 總數 4 則
+    o = next(x for x in f.observations if x["obs_id"] == out["2330"][0])
+    assert o["values"]["item_score"] == -80 and o["topic"] == "news" and "摘要：" in o["statement"]   # |分數| 大的先
+    auth = {s["source_id"]: s["authority"] for s in f.sources}
+    assert auth[next(x for x in f.observations if x["obs_id"] == out["2454"][0])["source_ref"][0]] == "mops"
+    assert obs.check_facts(f) == [] and f.news_obs["2330"] == out["2330"]
+    infs, no_trade = [], []
+    for c in sorted(state["holdings"]):
+        infs.append({"inf_id": f"I_{c}", "premise_refs": f.refs_for(c) + f.news_obs.get(c, []),
+                     "logic": f"測試情境：{c} 依事實層的價格、持股與新聞事實，今日不調整部位，維持原持股續抱",
+                     "conclusion": f"{c} 續抱", "counter_evidence": None})
+        no_trade.append({"ticker": c, "reason_refs": [f"I_{c}"], "reason": "續抱"})
+    mv = {"basis_refs": f.market_obs, "logic": "測試情境：依組合現況與市場涵蓋事實，今日不做任何調整，維持中性",
+          "regime": "neutral", "stance": "neutral",
+          "posture": {"net_exposure_intent": "hold", "target_cash_pct_range": [0.02, 0.15]}, "counter_evidence": None}
+    pay = f.payload()
+    dplan = build_dplan(date(2026, 10, 28), pay["sources"], pay["observations"], mv, infs, [], no_trade,
+                        derive_orders([], state, pc), META, team_id=TEAM)
+    assert check_schema(dplan) == []
+    assert check_dplan(dplan, state, pc, dplan_filename("2026-10-28", TEAM)) == []
+
+
+def test_load_news_items_skips_bad_lines(tmp_path):
+    p = tmp_path / "2026-10-27_items.jsonl"
+    p.write_text(json.dumps(_news("2330", 1, 10), ensure_ascii=False) + "\n壞掉的行\n\n"
+                 + json.dumps({"code": "2330"}) + "\n", encoding="utf-8")
+    assert [x["item_id"] for x in obs.load_news_items(p)] == ["n23301"]
+    assert obs.load_news_items(tmp_path / "none.jsonl") == []

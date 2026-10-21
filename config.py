@@ -107,6 +107,9 @@ OBS_RESERVED = 10                 # observations 留給市場層等其他事實�
 OBS_DEFAULT_CANDIDATES = 40       # 評分引擎上線前，預設放入事實層的非持股候選股數（依標的池順序）
 OBS_FEATURE_KEYS = None           # 寫進個股 values 的特徵欄位；None = 特徵表的全部欄位
 OBS_STATEMENT_KEYS = ("ret_5d", "ret_20d", "vol_20d", "rsi14", "atr_pct", "avg_trade_value_20d")   # 寫進 statement 的指標
+OBS_NEWS_MAX = 20                 # A5'：D-Plan 最多引用幾則新聞事實（計畫附錄 A2 的 I14；其餘只進分數）
+OBS_NEWS_PER_STOCK = 2            # A5'：每檔股票的推論最多引用幾則新聞事實
+NEWS_SCORES_DIR = "data/news_scores"   # B13 新聞分數 {d}.csv、{d}_items.jsonl、{d}.meta.json（P-A18，A 只讀）
 
 # ----- 舊版相容（step2_agent.py、step3_validate.py 仍在使用；A2/A6 改寫後刪除）-----
 MIN_N, MAX_N, CAP = MIN_HOLDINGS, MAX_HOLDINGS, WEIGHT_CAP_DEFAULT

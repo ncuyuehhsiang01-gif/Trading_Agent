@@ -1,6 +1,6 @@
 """上線前檢查：README 第 11 節「上線前必須替換的暫時設定」。
 
-平常開發時全部略過；打 v1.0 標籤前（10/24）執行：
+平常開發時全部略過；打 v3.2 標籤前（10/25 18:00）執行：
     $env:RELEASE_CHECK = "1"; pytest tests/test_release_ready.py -v; Remove-Item Env:RELEASE_CHECK
 全部通過才能上線。
 """
