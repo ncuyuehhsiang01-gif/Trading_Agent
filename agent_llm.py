@@ -128,8 +128,23 @@ def _mv_split(logic: str) -> tuple[str, str]:
     return (logic, "") if k < 0 else (logic[:k].rstrip("；，。 "), logic[k:])
 
 
+def prompt_fact_ids(plan: dict, targets: list[dict]) -> set[str]:
+    """只送有被引用的事實（省 token）：要改寫的推論、市場判斷、當日新買進的推論所引用的事實。"""
+    ids = set(plan["market_view"].get("basis_refs") or [])
+    for t in targets:
+        ids |= set(t.get("premise_refs") or [])
+    inf_refs = {i["inf_id"]: i.get("premise_refs") or [] for i in plan["inferences"]}
+    for d in plan["decisions"]:
+        if d["action"] == "BUY":
+            for iid in d.get("inference_refs") or []:
+                ids |= set(inf_refs.get(iid, []))
+    return ids
+
+
 def build_prompt(plan: dict, cfg: dict, targets: list[dict], feedback: dict | None, template: str) -> str:
-    facts = "\n".join(f"{o['obs_id']}｜{o['topic']}｜{o['statement']}" for o in plan["observations"])
+    keep = prompt_fact_ids(plan, targets)
+    facts = "\n".join(f"{o['obs_id']}｜{o['topic']}｜{o['statement']}" for o in plan["observations"]
+                      if o["obs_id"] in keep)
     head, tail = _mv_split(plan["market_view"]["logic"])
     mv = (f"regime = {plan['market_view'].get('regime')}；stance = {plan['market_view'].get('stance')}；"
           f"引用 {', '.join(plan['market_view'].get('basis_refs') or [])}\n{head}")

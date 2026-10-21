@@ -421,7 +421,7 @@ cd <專案路徑>\Trading_Agent
 
 | 設定 | 意思 |
 | --- | --- |
-| `mode` | `single`（一次呼叫，預設）／`off`（不用 LLM，直接交評分引擎版；緊急停用用這個）／`tools`（工具版，尚未實作，暫同 single） |
+| `mode` | `single`（一次呼叫）／`off`（不用 LLM，直接交評分引擎版；緊急停用用這個；**10/21 合併時為 off，付費金鑰實測後改 single**）／`tools`（工具版，尚未實作，暫同 single） |
 | `shadow` | 影子模式 `off`／`tools`（工具版完成後才有作用） |
 | `veto_max` | 每天最多否決幾檔當日新買進（預設 3；只刪不加，名額依配置規則遞補） |
 | `rewrite` | LLM 改寫的範圍：`market_view`（市場判斷）、`industry`（子產業推論）、`trade`（當天買賣減碼的個股）；續抱維持程式敘述 |

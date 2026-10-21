@@ -13,7 +13,10 @@ import config
 import run_all
 import scoring
 from test_run_all import EVENING_DAY1, env, put_datapack, put_official, recheck, registry  # noqa: F401
-from test_scoring_engine import P, fake_scores
+from test_scoring_engine import P as P_REPO, fake_scores
+
+P = copy.deepcopy(P_REPO)
+P.strategy["llm"]["mode"] = "single"          # repo 的設定可能是 off（未開通付費金鑰前）；測試一律測 single
 
 
 def setup_day1(env):
@@ -183,3 +186,17 @@ def test_feedback_errors_go_into_prompt(env, monkeypatch):
 ])
 def test_numbers_ok(text, source, bad):
     assert agent_llm.numbers_ok(text, source) == bad
+
+
+def test_prompt_only_sends_referenced_facts():
+    plan = {"observations": [{"obs_id": f"O_{k}", "topic": "stock", "statement": f"事實 {k}"} for k in "abcde"],
+            "market_view": {"basis_refs": ["O_a"], "logic": "市場判斷的程式版本，以 T-1 收盤價試算…", "regime": "neutral"},
+            "inferences": [{"inf_id": "I_ind_1", "premise_refs": ["O_b"], "conclusion": "S 列為主力子產業", "logic": "x" * 20},
+                           {"inf_id": "I_keep", "premise_refs": ["O_e"], "conclusion": "續抱", "logic": "y" * 20},
+                           {"inf_id": "I_x", "premise_refs": ["O_c"], "conclusion": "新建 1111", "logic": "z" * 20}],
+            "decisions": [{"ticker": "1111", "action": "BUY", "inference_refs": ["I_x"]}]}
+    cfg = dict(agent_llm.DEFAULTS, rewrite=["market_view", "industry"])
+    targets = agent_llm.rewrite_targets(plan, cfg)
+    assert agent_llm.prompt_fact_ids(plan, targets) == {"O_a", "O_b", "O_c"}
+    prompt = agent_llm.build_prompt(plan, cfg, targets, None, agent_llm.prompt_template())
+    assert "O_a｜" in prompt and "O_c｜" in prompt and "O_d｜" not in prompt and "O_e｜" not in prompt
