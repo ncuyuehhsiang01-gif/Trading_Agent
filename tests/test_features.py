@@ -138,6 +138,7 @@ def test_build_writes_contract_files(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "FEATURES_DIR", str(tmp_path / "features"))
     monkeypatch.setattr(config, "FEATURES_LOG_PATH", str(tmp_path / "logs" / "f.csv"))
     monkeypatch.setattr(config, "OFFICIAL_DIR", str(tmp_path / "official"))
+    monkeypatch.setattr(config, "MARKET_DIR", str(tmp_path / "market"))
     res = ft.build(D, bars={"2330": _bars(), "2317": _bars(seed=4), "6488": _bars(seed=5)})
     assert set(res) >= {"ok", "missing", "files", "notes"}           # P-A2
     assert res["ok"] is False and res["missing"] == ["9999"]
@@ -145,7 +146,7 @@ def test_build_writes_contract_files(tmp_path, monkeypatch):
     header = (tmp_path / "features" / "2026-10-14.csv").read_text(encoding="utf-8").splitlines()[0]
     sample = (ft.ROOT / "tests" / "fixtures" / "contracts" / "features_sample.csv").read_text(encoding="utf-8-sig").splitlines()[0]
     assert header.startswith(sample)                                  # contracts ② 原欄位在前、順序不變
-    assert header.split(",")[len(sample.split(",")):] == ft.NEW_COLUMNS + ft.V3_COLUMNS + ft.P15_COLUMNS
+    assert header.split(",")[len(sample.split(",")):] == ft.NEW_COLUMNS + ft.V3_COLUMNS + ft.P15_COLUMNS + ft.P17_COLUMNS
     src = json.loads((tmp_path / "features" / "2026-10-14.sources.json").read_text(encoding="utf-8"))
     sample_src = json.loads((ft.ROOT / "tests" / "fixtures" / "contracts" / "features_sample.sources.json").read_text(encoding="utf-8-sig"))
     assert set(src[0]) == set(sample_src[0]) and src[0]["authority"] == "vendor"
@@ -242,5 +243,57 @@ def test_close_pos_uses_official_ohlc():
 
 
 def test_columns_p_a15_appended():
-    assert ft.COLUMNS[-4:] == ["close_pos", "ma10", "up_streak_days", "up_streak_ret"]
-    assert len(ft.COLUMNS) == 33
+    assert ft.COLUMNS[-8:-4] == ["close_pos", "ma10", "up_streak_days", "up_streak_ret"]
+    assert len(ft.COLUMNS) == 37
+
+
+# ---------- P-A17：量比、跳空紀錄 ----------
+
+def test_vol_ratio_1d():
+    df = _bars(n=40)
+    df.iloc[-1, df.columns.get_loc("Volume")] = 2_900_000     # 今日 2.9 倍
+    f = ft.indicators(df)
+    v = df["Volume"]
+    assert f["vol_ratio_1d"] == pytest.approx(v.iloc[-1] / v.iloc[-20:].mean(), abs=1e-4)
+    assert f["volume_ratio"] != f["vol_ratio_1d"]
+
+
+def _hl(highs, lows):
+    idx = pd.bdate_range(end=pd.Timestamp(D), periods=len(highs))
+    return pd.Series(highs, index=idx, dtype=float), pd.Series(lows, index=idx, dtype=float)
+
+
+def test_gap_record():
+    # 沒有跳空
+    h, l = _hl([10, 10, 10, 10], [9, 9, 9, 9])
+    assert ft.gap_record(h, l) == {"gap_days_ago": None, "gap_dir": None, "gap_filled": None}
+    # 2 天前向上跳空（最低 11 > 前日最高 10），之後最低 10.5 > 10 → 未回補
+    h, l = _hl([10, 10, 12, 12, 12], [9, 9, 11, 10.5, 11])
+    assert ft.gap_record(h, l) == {"gap_days_ago": 2, "gap_dir": 1, "gap_filled": 0}
+    # 之後最低 9.8 ≤ 10 → 已回補
+    h, l = _hl([10, 10, 12, 12, 12], [9, 9, 11, 9.8, 11])
+    assert ft.gap_record(h, l)["gap_filled"] == 1
+    # 今天向下跳空（最高 8 < 前日最低 9）
+    h, l = _hl([10, 10, 10, 8], [9, 9, 9, 7])
+    assert ft.gap_record(h, l) == {"gap_days_ago": 0, "gap_dir": -1, "gap_filled": 0}
+    # 跳空在 10 個交易日以前 → 不算
+    hs, ls = [10, 12] + [12] * 11, [9, 11] + [11] * 11
+    h, l = _hl(hs, ls)
+    assert ft.gap_record(h, l)["gap_days_ago"] is None
+
+
+# ---------- A-N32：yfinance 缺最後一根時用官方價量補 ----------
+
+def test_fill_last_bar_from_official():
+    prev = pd.Timestamp(D) - pd.offsets.BDay(1)
+    bars = {"2330": _bars(end=prev.date()), "2317": _bars(end=D), ft.MARKET_CODE: _bars(end=prev.date())}
+    official = {"2330": {"Open": 150, "High": 160, "Low": 140, "Close": 155, "Volume": 2_000_000},
+                "2317": {"Open": 1, "High": 1, "Low": 1, "Close": 1, "Volume": 1}}
+    notes = ft.fill_last_bar(D, bars, official, taiex_close=20000.0)
+    assert bars["2330"].index[-1].date() == D and bars["2330"]["Close"].iloc[-1] == 155
+    assert bars["2317"]["Close"].iloc[-1] != 1                       # 已有 d 的不覆蓋
+    assert bars[ft.MARKET_CODE]["Close"].iloc[-1] == 20000.0
+    assert any("1 檔以官方價量補上" in n for n in notes)
+    universe = [{"code": "2330", "market": "上市"}, {"code": "2317", "market": "上市"}]
+    rows, missing, _ = ft.build_rows(D, universe, bars)              # 補完後不再 StaleDataError
+    assert missing == [] and rows[0]["chg_1d"] is not None

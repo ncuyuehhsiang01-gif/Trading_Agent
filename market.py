@@ -12,6 +12,8 @@
     選用（regime 標籤用；取 d 當天或之前最近一個美股收盤）
       nasdaq_ret_1d、sox_ret_1d 與其日期 us_date
 比例一律小數。資料來源 yfinance（^TWII、^IXIC、^SOX），authority = vendor。
+A-N32：yfinance 還沒有 d 的 TAIEX（19:10 常見）或下載逾時時，d 的收盤改用 TWSE MI_INDEX（type=IND）
+「發行量加權股價指數」，歷史用 taiex_history.csv；此時 sources 另加一筆 authority = twse。
 TAIEX 日線也存一份 data/market/taiex_history.csv，供 features 的 beta 與 A 的產業相對強弱使用。
 
 用法：python market.py [--date YYYY-MM-DD]
@@ -110,13 +112,81 @@ def download(end: date) -> dict[str, pd.Series]:
     return out
 
 
-def build(d: date, series: dict[str, pd.Series] | None = None) -> dict:
+def parse_taiex_mi_index(js: dict) -> float | None:
+    """TWSE MI_INDEX（type=IND）回應 → 發行量加權股價指數收盤；找不到回傳 None。"""
+    tables = (js or {}).get("tables") or []
+    if not tables and js.get("fields") and js.get("data"):
+        tables = [{"fields": js["fields"], "data": js["data"]}]
+    for t in tables:
+        f = [str(x) for x in (t.get("fields") or [])]
+        ci = next((i for i, x in enumerate(f) if "收盤指數" in x), None)
+        for row in t.get("data") or []:
+            if row and str(row[0]).strip() == "發行量加權股價指數":
+                i = ci if ci is not None else 1
+                try:
+                    return float(str(row[i]).replace(",", ""))
+                except (ValueError, IndexError):
+                    return None
+    return None
+
+
+def fetch_taiex_close(d: date) -> float | None:
+    import data_official as do
+    return parse_taiex_mi_index(do._get_any(config.TWSE_INDEX_URL.format(yyyymmdd=d.strftime("%Y%m%d"))))
+
+
+def load_history() -> pd.Series | None:
+    p = _p(config.MARKET_DIR) / "taiex_history.csv"
+    if not p.exists():
+        return None
+    df = pd.read_csv(p, encoding="utf-8")
+    if df.empty or "close" not in df:
+        return None
+    return pd.Series(df["close"].astype(float).values, index=pd.to_datetime(df["date"]))
+
+
+def ensure_taiex(d: date, series: dict, notes: list[str], fetch_close=None) -> bool:
+    """TAIEX 序列沒有 d 時，用歷史檔＋MI_INDEX 收盤補上。回傳是否用了 MI_INDEX。"""
+    t = series.get("taiex")
+    if t is None or t.empty:
+        hist = load_history()
+        if hist is None:
+            return False
+        t = hist
+        notes.append("yfinance 沒有 TAIEX，歷史改用 taiex_history.csv")
+    t = t[t.index.date <= d]
+    if not t.empty and t.index[-1].date() == d:
+        series["taiex"] = t
+        return False
+    try:
+        close = (fetch_close or fetch_taiex_close)(d)
+    except Exception as e:
+        notes.append(f"MI_INDEX TAIEX 抓取失敗：{e}")
+        close = None
+    if close is None:
+        series["taiex"] = t
+        return False
+    series["taiex"] = pd.concat([t, pd.Series([close], index=[pd.Timestamp(d)])])
+    notes.append(f"TAIEX {d} 收盤 {close} 取自 TWSE MI_INDEX（yfinance 尚未更新）")
+    return True
+
+
+def build(d: date, series: dict[str, pd.Series] | None = None, fetch_close=None) -> dict:
     """計算 d 日市場層並存檔（P-A2 ⑥ 同格式）。TAIEX 抓不到或日期不對時 raise。"""
-    series = series if series is not None else download(d)
+    pre_notes: list[str] = []
+    if series is None:
+        import data_official as do
+        try:
+            series = do.run_with_timeout(download, config.YF_TIMEOUT_SEC, d, what="yfinance 指數下載")
+        except Exception as e:
+            pre_notes.append(f"yfinance 指數下載失敗：{e}")
+            series = {}
+    series = dict(series)
+    used_mi = ensure_taiex(d, series, pre_notes, fetch_close)
     if "taiex" not in series:
-        raise RuntimeError("抓不到 TAIEX（^TWII）")
+        raise RuntimeError("抓不到 TAIEX（^TWII、taiex_history.csv、MI_INDEX 都沒有）")
     data = compute(d, series["taiex"], series.get("nasdaq"), series.get("sox"))
-    notes = [f"{k} 抓不到，{k}_ret_1d 留空" for k in ("nasdaq", "sox") if data[f"{k}_ret_1d"] is None]
+    notes = pre_notes + [f"{k} 抓不到，{k}_ret_1d 留空" for k in ("nasdaq", "sox") if data[f"{k}_ret_1d"] is None]
     if data["taiex_vol_pct_252"] is None:
         notes.append("TAIEX 歷史不足約半年，taiex_vol_pct_252 留空")
 
@@ -126,10 +196,15 @@ def build(d: date, series: dict[str, pd.Series] | None = None) -> dict:
     with open(json_path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
     fetched = now_taipei().astimezone(TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
+    srcs = [{"authority": "vendor", "name": "Yahoo Finance 指數日線（^TWII、^IXIC、^SOX）",
+             "url": "https://finance.yahoo.com/", "content_as_of": f"{d.isoformat()}T{config.OFFICIAL_CONTENT_TIME}:00+08:00",
+             "fetched_at": fetched}]
+    if used_mi:
+        srcs.append({"authority": "twse", "name": "TWSE 每日收盤行情（MI_INDEX）發行量加權股價指數",
+                     "url": config.TWSE_INDEX_URL.format(yyyymmdd=d.strftime("%Y%m%d")),
+                     "content_as_of": f"{d.isoformat()}T{config.OFFICIAL_CONTENT_TIME}:00+08:00", "fetched_at": fetched})
     with open(src_path, "w", encoding="utf-8") as f:
-        json.dump([{"authority": "vendor", "name": "Yahoo Finance 指數日線（^TWII、^IXIC、^SOX）",
-                    "url": "https://finance.yahoo.com/", "content_as_of": f"{d.isoformat()}T{config.OFFICIAL_CONTENT_TIME}:00+08:00",
-                    "fetched_at": fetched}], f, ensure_ascii=False, indent=2)
+        json.dump(srcs, f, ensure_ascii=False, indent=2)
     hist_path = out / "taiex_history.csv"
     t = series["taiex"][series["taiex"].index.date <= d]
     t.rename("close").to_frame().rename_axis("date").to_csv(hist_path, encoding="utf-8")
@@ -160,4 +235,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    import data_official
+    sys.exit(data_official.force_exit(main()))   # 下載逾時時背景執行緒可能還卡著 → 強制結束

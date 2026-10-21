@@ -84,7 +84,7 @@ code,date,ret_5d,ret_20d,vol_20d,ma20_gap,volume_ratio
 - 來源資訊格式同上；yfinance 的 authority 為 `vendor`。價格用還原權值價，只用於指標；委託與帳務一律用官方價量。
 - 之後新增特徵欄位時，往右加欄、不改既有欄位，通知對方即可（不算介面變更）。
 
-完整欄位（v1.5 時 31 欄；定義以 `features.py` 開頭說明為準）：
+完整欄位（v1.5 時 31 欄、**v1.7 時 35 欄**；定義以 `features.py` 開頭說明為準）：
 
 | 群組 | 欄位 |
 | --- | --- |
@@ -92,6 +92,7 @@ code,date,ret_5d,ret_20d,vol_20d,ma20_gap,volume_ratio
 | P-A6（B5） | `ma5, ma20, ma60, ma60_slope_20d, macd_dif, macd_dea, macd_hist, macd_hist_5d_ago, rsi14, plus_di, minus_di, adx14, atr14, atr_pct, chg_1d, gap_flag, avg_trade_value_20d, high_60d` |
 | P-A14（B5'，策略 v3） | `mdd_20d`（20 日最大回撤，≤ 0）、`beta_60d`（60 日日報酬對 TAIEX）、`below_ma60_days`（連續收盤 < MA60 天數）、`trade_days_20d`（近 20 個大盤交易日有成交的天數） |
 | P-A15（B5''） | `close_pos`（收盤位置 =（收盤 − 最低）÷（最高 − 最低），用官方 T-1 OHLC；最高 = 最低時 0.5；官方沒有該股時用 yfinance K 棒）、`ma10`、`up_streak_days`（連續收盤 > 前收的天數，今天沒漲 = 0）、`up_streak_ret`（該段累積報酬 = close ÷ 上漲前一天 close − 1；天數 0 時為 0） |
+| P-A17（v1.7，B 10/21） | `vol_ratio_1d`（量比 = 今日成交量 ÷ 近 20 日均量，含當日；N5 的「量比」）、`gap_days_ago`（近 10 個交易日內、含今天，最近一次跳空距今幾天，今天 = 0；沒有跳空留空）、`gap_dir`（1 向上：最低 > 前日最高；−1 向下：最高 < 前日最低）、`gap_filled`（之後是否回補：向上跳空後任一日最低 ≤ 跳空前一日最高，向下反之；1／0；今天才跳空 = 0）。跳空判斷標準待問卷 T13，回覆後若變動再通知 |
 
 - MACD(12, 26, 9)，HIST = DIF − DEA（未乘 2）；RSI、ATR、DMI／ADX 用 Wilder 平滑。
 - 定義補充（A-N27）：
@@ -99,6 +100,9 @@ code,date,ret_5d,ret_20d,vol_20d,ma20_gap,volume_ratio
   - `high_60d` = 近 60 個交易日（含當天）的最高「**最高價**」（還原權值），不是最高收盤價。
   - Wilder 平滑 = `ewm(alpha=1/14, adjust=False)`，以第一筆資料為起點遞迴（不是前 14 筆簡單平均起算）；歷史少於 30 根（RSI、DI、ATR）或 45 根（ADX）時留空，避開起點影響。與看盤軟體（SMA 起算）在歷史很長時差異可忽略。
 - 還原比例 = Adj Close ÷ Close；最新一根 Adj Close 缺漏時沿用前一天的比例（A-N18 修正）。
+- **最後一根 K 棒（A-N32，v1.7）**：yfinance 還沒有 d 的 K 棒時（19:10 常見），用官方價量 `data/official/{d}.csv` 的 OHLCV 補上
+  （yfinance 還原價以最新一天為基準，最新一天的還原比例 = 1，可直接接上）；大盤用 `data/market/taiex_history.csv`（已含 MI_INDEX 補值）。
+  補了幾檔寫在 notes。yfinance 下載超過 `config.YF_TIMEOUT_SEC`（240 秒）就放棄（不再卡住整個排程）。
 
 ### 籌碼 `data/chips/YYYY-MM-DD.csv` 與 `.sources.json`（P-A8，B9）
 
@@ -110,7 +114,7 @@ code,date,foreign_net_5d,foreign_net_20d,trust_net_5d,trust_net_20d,dealer_net_5
 | --- | --- |
 | `foreign_net_5d`、`foreign_net_20d` | 外資（不含外資自營商）買賣超股數，近 5／20 個交易日加總（股，正 = 買超） |
 | `trust_net_*`、`dealer_net_*` | 投信、自營商（**自行買賣＋避險合計**；上市取 T86「自營商買賣超股數」、上櫃取「自營商合計」），同上 |
-| `volume_5d`、`volume_20d` | 同期成交股數加總（yfinance 未還原成交量） |
+| `volume_5d`、`volume_20d` | 同期成交股數加總（v1.7：官方價量 `trade_volume` 優先，官方沒有的日子才用 yfinance 未還原成交量；yfinance 逾時則該日缺 → 欄位留空） |
 | `foreign_hold_pct`、`foreign_hold_pct_20d_ago` | 外資及陸資持股比率（小數）；**只有上市**，上櫃留空 |
 | `days_5d`、`days_20d` | 實際有籌碼資料的天數；上櫃只能從開始收集那天累積，讀取端要依天數判斷資料是否足夠 |
 
@@ -131,10 +135,12 @@ code,date,foreign_net_5d,foreign_net_20d,trust_net_5d,trust_net_20d,dealer_net_5
 - 選用欄位：`nasdaq_ret_1d`、`sox_ret_1d` 與其美股日期 `us_date`（d 當天或之前最近一個美股收盤）；只用於 regime 標籤。台指期夜盤不收（v3 縮小）。
 - `data/market/taiex_history.csv`：TAIEX 日線（`date, close`），供 `beta_60d` 與 A 的產業相對強弱使用；每次執行整檔覆寫。
 - 來源 yfinance（`^TWII`、`^IXIC`、`^SOX`），authority `vendor`。TAIEX 最新日不是 d → `market.StaleDataError`。
+- **A-N32（v1.7）**：yfinance 還沒有 d 的 TAIEX 或下載逾時時，d 的收盤改用 TWSE `MI_INDEX?type=IND`「發行量加權股價指數」，
+  歷史用 `taiex_history.csv`；此時 `.sources.json` 另加一筆 authority `twse`，notes 註明。
 
 ### 新聞 `data/news/YYYY-MM-DD.jsonl`（P-A10，已接受；B7 `news_collect.py` 實作）
 
-只描述「收到的新聞」，不含任何評分欄位（評分在 A 的 `data/news_scores/`，策略組改評分方式不影響收集格式）。
+只描述「收到的新聞」，不含任何評分欄位（評分在 `data/news_scores/`，10/21 起由 B13 負責，策略組改評分方式不影響收集格式）。
 
 - 檔名日期 = 抓取當天的日曆日（台北時間）；一行一則 JSON，同一天多次抓取往後附加；讀取端依 `published_at` 篩選時間範圍。
 - 每則欄位：
@@ -162,6 +168,54 @@ code,date,foreign_net_5d,foreign_net_20d,trust_net_5d,trust_net_20d,dealer_net_5
   - 排程：`scripts/collect_daily.bat`（19:10、07:30）每次收集一次；執行紀錄在 `logs/news_history.csv`。
 - 來源資訊不另存 `.sources.json`：每則新聞本身就是 D-Plan 的一筆 source（`authority`、`url`、`archive_url`、`published_at`、`content_as_of = published_at`、`fetched_at`）。
 - 撤回：基本面 `data/fundamentals/`（P-A7）隨策略 v3 取消（B10 取消）。
+
+### 新聞分數 `data/news_scores/{d}.csv`、`{d}_items.jsonl`、`{d}.meta.json`（P-A18，v1.7；B13 `news_scoring.py`）
+
+`d` = 收集日，與特徵檔同一天（晚上版 T-1 = d 讀 `{d}`）。cutoff = min(執行時間, d 的 `config.NEWS_SCORE_CUTOFF` 19:05)。
+csv 只在完成時寫出（先寫暫存檔再改名）；LLM 全部失敗 → 只寫 meta（`status = failed`）並刪掉同一天較早的 csv。
+csv 不存在或 meta `status = failed` → A 端新聞權重 0。
+
+1. `{d}.csv`：103 檔（`industry_map.csv`）每檔一列，沒有新聞也有一列。
+
+| 欄位 | 說明 |
+| --- | --- |
+| `code` | 代號 |
+| `news_score` | −100～+100；3 日內各則 `item_score` 依時間衰減加權平均（距 cutoff 每滿 1 天權重減半）；沒有新聞 = 0 |
+| `n_items` | 相關報導篇數（含完全重複的轉載） |
+| `n_events` | 相關事件數（同事件的多篇報導算 1） |
+| `top_item_ids` | 影響最大的最多 3 個 `item_id`，以 `;` 分隔 |
+| `status` | `ok`（有評分）／`no_news`（沒有相關新聞）／`llm_failed`（相關事件沒有評分成功） |
+
+2. `{d}_items.jsonl`：一行一個（事件 × 代號），欄位依序：
+   `item_id`（`ev:<主文 news_id 雜湊>:<代號>`）、`code`、`primary_news_id`、`news_ids`（同事件全部報導）、`title`、`url`、`archive_url`、
+   `source`、`published_at`（+08:00）、`fetched_at`（皆為主文的值）、`fact_type`（`confirmed`／`media_speculation`／`analyst_speculation`／`ai_inference`／null）、
+   `D`（1／−1）、`I`、`N`、`T`（0–100 或 null）、`H`、`H1`、`H2`（關閉時 null）、`H3`、`H4`、`item_score`（−100～+100）、`summary`（≤ 60 字，只根據新聞內容）、`content_hash`。
+   - 主文 = 同事件中來源可信度最高（`mops` > `cna` > `udn` > `yahoo_tw`）、再取最早的一篇；`source = mops` 時 authority 記 `mops`，其餘 `media`（A5'）。
+   - 單則分數 = D × (0.3 I ＋ 0.2 N ＋ 0.15 T ＋ 0.35 H)；H = 0.3 H1 ＋ 0.2 H2 ＋ 0.2 H3 ＋ 0.3 H4（`params/strategy.yaml` 的 `news`）。
+   - **B 的暫定（N2 原文確認前，常數在 `config.py` [B]）**：H1 = min(100, 48 小時內篇數 × 20)；H3 = min(100, 不同來源數 × 25)；
+     H4 = 該股近 5 天中有新聞的天數 ÷ 5 × 100（`data/news_stats/`）；H2 關閉（`switches.h2 = false`）時權重依比例分給 H1、H3、H4。
+   - 同事件分群：`dup_of` 一律同事件；其餘 48 小時內標題相似（字元 bigram Jaccard ≥ 0.5，或有共同代號且較短標題 7 成以上相同）合併；兩則都是 MOPS 時不合併（每則公告獨立）；103 檔以外公司的 MOPS 公告不送 LLM；`config.NEWS_LLM_FILTER = True` 時，沒有 103 檔代號、標題摘要也沒有產業關鍵字或 103 檔簡稱的媒體新聞不送 LLM（省額度，計入 `n_skipped_events`）。
+   - LLM 遇到 429（額度或頻率限制）：等 65 秒再試一次，再失敗就停止，本次 `partial`；已評分的事件在快取，下次只評剩下的。
+3. `{d}.meta.json`：`status`（`ok`／`partial`／`failed`）、`cutoff`、`started_at`、`finished_at`、`model_version`、`prompt_version`
+   （`prompts/news.md` 的 sha1 前 10 碼）、`input_tokens`、`output_tokens`（`llm.ask_llm` 不回傳用量，以字數 ÷ 2 估算，`tokens_estimated = true`）、
+   `n_llm_calls`、`cache_hits`、`h2_enabled`，另有 `n_articles`、`n_events`、`n_skipped_events`、`n_failed_events`、`news_mode`。
+- 快取 `data/news_scores/cache/<content_hash>.json`（標題＋摘要＋`prompt_version`＋`model_version`），重跑結果相同；計數歷史 `data/news_stats/{d}.json`。
+- 排程：`scripts/collect_daily.bat` 在 `news_collect.py` 之後執行；晚上 19:36（`config.NEWS_SCORE_DEADLINE`）後不再送 LLM，未評分的事件 → `partial`。
+- 範例檔：`tests/fixtures/contracts/news_scores_sample.csv`、`news_items_sample.jsonl`。
+
+### 除權息 `data/corp_actions/{d}.csv` 與 `.sources.json`（B-N24，v1.7；B12 `corp_actions.py`）
+
+```csv
+code,ex_date,kind,cash_dividend,stock_ratio,prev_close,ref_price
+2330,2026-10-20,息,5.0,,1480.0,1475.0
+```
+
+（上例數字只示意格式。）
+
+- `d` = 收集日；內容 = 標的池 150 檔在 d 前 `config.CORP_ACTIONS_PAST_DAYS`（90）到 d 後 `CORP_ACTIONS_FUTURE_DAYS`（15）個日曆日內的事件。
+- `kind`：`息`／`權`／`權息`；`cash_dividend`：每股現金股利（預告表才有）；`stock_ratio`：每股無償配股；`prev_close`、`ref_price`：除權息前收盤價與參考價（計算結果表才有，尚未除權息的預告留空）。
+- A10 讀 `ex_date = d` 的列，以 `ref_price ÷ prev_close` 調整（A-N30）。
+- 來源：上市 TWSE TWT49U（計算結果，可指定日期區間）＋ TWT48U（預告）；上櫃 TPEx（網址待 `python corp_actions.py --probe` 實測）。任一來源失敗只記 notes（`ok = false`），全部失敗 raise。
 
 **上市價量改用 MI_INDEX**（B-N14，v1.4）：上市改抓 TWSE `MI_INDEX?date=YYYYMMDD`（可指定日期、收盤後即有），失敗再退回 STOCK_DAY_ALL；sources 的 `url` 寫實際使用的網址（含日期），authority 仍為 `twse`、名稱不變。`python collect_daily.py`（不帶日期）會先回補最近 `config.COLLECT_BACKFILL_DAYS`（5）個交易日中檔案不存在或缺股票的日期（**只能補上市**），再收最新一天；`collect(d)` 只收指定日。上櫃 OpenAPI 只有最新一天，漏收無法回補。
 
@@ -231,6 +285,24 @@ check(weights) -> list[str]                      # 低於官方門檻 15% 時回
 - `weights`：`{代號: 占淨值權重}`，例如 `project(state, orders, prev_close)["weights"]`；兩邊各取前 15 大（`config.ACTIVE_SHARE_TOP_N`），公式 ½ × Σ\|W 本隊 − W ETF\|。
 - 權重口徑 `config.ACTIVE_SHARE_RENORMALIZE = False`（占淨值，較嚴；待官方確認）。ETF 持股來自 `data/etf_holdings/`（MoneyDJ 月資料，`active_share.py --update`）；沒有持股資料時 `check_numbers` 第 8 項略過（`config.ACTIVE_SHARE_CHECK`）。
 - 內部門檻（A 的配置預檢用 20%）由 A 端判斷，B 的 `check` 只用官方 15%（B-N18）。
+
+### strategy_check（本隊門檻；P-A19，v1.7，B14）
+
+```python
+# strategy_check.py
+check(dplan, state, prev_close) -> list[str]     # 空清單 = 通過；訊息以「本隊門檻（strategy_check）：」開頭
+```
+
+只檢查比官方嚴的 4 項（官方項目仍由 `check_numbers` 檢查）；門檻從 `params/strategy.yaml` 讀（缺 key 時 raise）；投影一律用 `project(state, dplan["orders"], prev_close)`：
+
+| # | 項目 | 何時檢查 | 門檻（`params/strategy.yaml`） |
+| --- | --- | --- | --- |
+| 1 | 個股投影權重 ≤ 個股上限 | 當日有 BUY／ADD 的代號（決策 action 或委託 side 為 BUY）；漲價超限不報 | `weights.stock_cap` 0.10、`stock_cap_overrides` 2330 0.20 |
+| 2 | 子產業投影權重合計 ≤ 子產業上限 | 當日有買進的子產業；不在 `industry_map.csv` 的代號不計 | `weights.industry_cap` 0.25 |
+| 3 | 投影現金 ∈ [底線, 內部上限] | 有委託時；0 筆委託不檢查 | `cash.floor` 0.03、`cash.internal_max` 0.20 |
+| 4 | Active Share 最小值 ≥ 內部門檻 | 一律；沒有 ETF 持股資料時只記 log | `weights.active_share_min` 0.20 |
+
+- 持股結構（24–30 檔、每子產業 4＋0–1）由 A9 保證，這裡不檢查。呼叫位置由 A 決定：run_all 在 scoring／llm 通過 `check_dplan` 後呼叫，保底版不套用。
 
 - `state`：介面 ③；`prev_close`：`{代號: T-1 收盤價}`，取自介面 ②。
 
@@ -313,6 +385,8 @@ features.build(d: date) -> dict           # B5：d 日特徵表（已實作；�
 market.build(d: date) -> dict             # B11：d 日市場層（失敗 raise market.StaleDataError 等）
 chips.build(d: date) -> dict              # B9：d 日籌碼（自動回補上市 20 日；上櫃欄位對不上時 raise）
 news_collect.build(d: date | None = None) -> dict   # B7：收集一次新聞並附加到 data/news/<d>.jsonl（d = 抓取日，預設今天）
+news_scoring.build(d: date | None = None) -> dict   # B13（v1.7）：d 日新聞分數（P-A18）；另回傳 n_total（103）
+corp_actions.build(d: date | None = None) -> dict   # B12（v1.7）：d 日除權息事件；另回傳 n_total
 ```
 
 - 回傳都含 `{"ok": bool, "missing": [...], "files": [路徑], "notes": [訊息]}`；`collect` 另有 `n_total`，`settle` 另有 `state`（介面 ③）。
@@ -320,7 +394,8 @@ news_collect.build(d: date | None = None) -> dict   # B7：收集一次新聞並
 - `ledger.settle`：以 DataPack 為準並自算核對；DataPack 不存在時改用自算（`source = self`、`reconciled = false`）；
   `DataPackNotReady` 時 run_all 稍後重試，仍不行改用前一份 ③ 並只交保底版。
 - `news_collect.build`：`ok = false` 表示有來源失敗（`missing` 例：`["mops:上櫃", "cna"]`），其他來源照常寫入；另回傳 `n_new`、`n_total`。
-- `market.build`、`chips.build`、`news_collect.build` 目前由 B 的排程（`scripts/collect_daily.bat`，19:10、07:30）執行，run_all 只讀檔；A8 時 run_all 步驟 ③ 也會呼叫（失敗只記錄，A-N20）。
+- `news_scoring.build`：`ok = false` 表示 `partial` 或 `failed`（看 meta）；`missing` = `status = llm_failed` 的代號。
+- `market.build`、`chips.build`、`corp_actions.build`、`news_collect.build`、`news_scoring.build` 目前由 B 的排程（`scripts/collect_daily.bat`，19:10、07:30）執行，run_all 只讀檔；A8 時 run_all 步驟 ③ 也會呼叫（失敗只記錄，A-N20）。
 - run_all 的實際呼叫（A4）：
   - `collect(T-1)`、`features.build(T-1)` 失敗只記錄，流程繼續（價格改用其他來源；需要特徵的決策來源改走下一個）。
   - `settle(T-1)` 遇到 `DataPackNotReady` 時重試 `config.SETTLE_RETRIES` 次（間隔 `SETTLE_RETRY_WAIT_SEC` 秒）；

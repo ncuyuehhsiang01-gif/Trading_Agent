@@ -7,7 +7,7 @@
     foreign_net_5d, foreign_net_20d      外資（不含外資自營商）買賣超股數，近 5／20 個交易日加總
     trust_net_5d, trust_net_20d          投信
     dealer_net_5d, dealer_net_20d        自營商（自行買賣＋避險）
-    volume_5d, volume_20d                同期成交股數加總（yfinance 未還原成交量）
+    volume_5d, volume_20d                同期成交股數加總（官方價量 trade_volume；官方沒有的日子用 yfinance 成交量，下載有時間上限）
     foreign_hold_pct                     外資及陸資持股比率（小數；上市才有，上櫃留空）
     foreign_hold_pct_20d_ago             20 個交易日前的外資持股比率
     days_5d, days_20d                    實際有籌碼資料的天數（上櫃只能從開始收集那天累積）
@@ -300,6 +300,39 @@ def collect_tpex_day(x: date, universe: list[dict]) -> tuple[str, dict[str, dict
     raise RuntimeError("；".join(errs))
 
 
+def load_official_volume(days: list[date]) -> dict[str, dict[date, float]]:
+    """data/official/<日>.csv 的成交股數 → {代號: {日: 股數}}（只取檔案存在的日子）。"""
+    out: dict[str, dict[date, float]] = {}
+    for x in days:
+        p = _p(config.OFFICIAL_DIR) / f"{x.isoformat()}.csv"
+        if not p.exists():
+            continue
+        with open(p, encoding="utf-8-sig", newline="") as f:
+            for r in csv.DictReader(f):
+                v = _num(r.get("trade_volume"))
+                if v is not None and _num(r.get("close")) is not None:
+                    out.setdefault(r["code"].strip(), {})[x] = v
+    return out
+
+
+def get_volume(universe: list[dict], days: list[date], notes: list[str]) -> dict[str, dict[date, float]]:
+    """成交量：官方優先；官方缺的日子才用 yfinance（有時間上限，逾時就只用官方）。"""
+    vol = load_official_volume(days)
+    have_days = {x for v in vol.values() for x in v}
+    need = [x for x in days if x not in have_days]
+    if need:
+        print(f"  成交量：官方有 {len(days) - len(need)} 天，其餘 {len(need)} 天下載 yfinance …", flush=True)
+        try:
+            yv = do.run_with_timeout(download_volume, config.YF_TIMEOUT_SEC, universe, need, what="yfinance 成交量下載")
+            for code, m in yv.items():
+                for x, v in m.items():
+                    if x in need:
+                        vol.setdefault(code, {})[x] = v
+        except Exception as e:
+            notes.append(f"yfinance 成交量下載失敗，缺官方資料的日子 volume 留空：{e}")
+    return vol
+
+
 def download_volume(universe: list[dict], days: list[date]) -> dict[str, dict[date, float]]:
     import pandas as pd
     import yfinance as yf
@@ -333,6 +366,7 @@ def build(d: date, fetch: bool = True, volume: dict | None = None) -> dict:
                     save_daily(tp_date, tp, universe)
         except Exception as e:
             notes.append(f"上櫃三大法人抓取失敗：{e}")
+        print("  上櫃三大法人（最新一天）完成；檢查要回補的上櫃日 …", flush=True)
         otc = [u["code"] for u in universe if u["market"] == "上櫃"]
         hist_ok = config.TPEX_HIST_BACKFILL
         n_otc = 0
@@ -350,10 +384,12 @@ def build(d: date, fetch: bool = True, volume: dict | None = None) -> dict:
                 notes.append(f"上櫃三大法人依日期回補失敗（{x}），之後的日期不再嘗試：{e}")
         if n_otc:
             notes.append(f"上櫃三大法人依日期回補 {n_otc} 天")
+        print("  檢查要回補的上市日（T86、外資持股）…", flush=True)
         for x in days:
             have = load_daily(x)
             if any(u["code"] in have for u in universe if u["market"] == "上市"):
                 continue
+            print(f"    抓 {x} 上市三大法人 …", flush=True)
             try:
                 data, n = collect_twse_day(x, universe)
                 save_daily(x, data, universe)
@@ -361,10 +397,7 @@ def build(d: date, fetch: bool = True, volume: dict | None = None) -> dict:
             except Exception as e:
                 notes.append(f"{x} 上市三大法人抓取失敗：{e}")
         if volume is None:
-            try:
-                volume = download_volume(universe, days)
-            except Exception as e:
-                notes.append(f"成交量下載失敗，volume 欄位留空：{e}")
+            volume = get_volume(universe, days, notes)
     daily = {x: load_daily(x) for x in days}
     daily = {x: v for x, v in daily.items() if v}
     if d not in daily:
@@ -440,4 +473,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    import data_official
+    sys.exit(data_official.force_exit(main()))   # 下載逾時時背景執行緒可能還卡著 → 強制結束

@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+import sys
 import time
 from datetime import date, datetime
 
@@ -67,6 +68,50 @@ def _get_any(url: str) -> dict | list:
             last = e
             time.sleep(config.FETCH_BACKOFF_SEC * (i + 1))
     raise RuntimeError(f"抓取失敗（已重試 {config.FETCH_RETRIES} 次）：{url}：{last}")
+
+
+class FetchTimeout(TimeoutError):
+    """外部下載（yfinance 等）超過時間上限。"""
+
+
+TIMED_OUT = False   # 有任何 run_with_timeout 逾時 → 背景執行緒可能還卡著，程式結束時要強制離開（force_exit）
+
+
+def run_with_timeout(fn, seconds: float, *args, what: str = "下載", **kwargs):
+    """在背景執行緒執行 fn，超過 seconds 秒就 raise FetchTimeout（10/20 晚上 yfinance 卡住整個收集排程）。
+
+    逾時的執行緒無法被中止，只能讓它在背景繼續；設定 TIMED_OUT，main 結束時呼叫 force_exit 避免程式結束不了。
+    """
+    import threading
+
+    box: dict = {}
+
+    def target():
+        try:
+            box["v"] = fn(*args, **kwargs)
+        except BaseException as e:          # noqa: BLE001 — 原樣轉回呼叫端
+            box["e"] = e
+
+    t = threading.Thread(target=target, daemon=True)
+    t.start()
+    t.join(seconds)
+    if t.is_alive():
+        global TIMED_OUT
+        TIMED_OUT = True
+        raise FetchTimeout(f"{what}超過 {seconds:.0f} 秒沒有回應，放棄這次{what}")
+    if "e" in box:
+        raise box["e"]
+    return box.get("v")
+
+
+def force_exit(code: int) -> int:
+    """有下載逾時時，印完訊息後直接結束程式（背景卡住的執行緒會讓正常結束卡住）；否則回傳 code。"""
+    if TIMED_OUT:
+        import os
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(code)
+    return code
 
 
 def twse_mi_index_url(d: date) -> str:

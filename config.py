@@ -170,6 +170,47 @@ MONEYDJ_HOLDINGS_URL = "https://www.moneydj.com/ETF/X/Basic/Basic0007a.xdjhtm?et
 NOTIFY_LOG_PATH = "logs/notify.log"          # 所有通知都記在這裡；.env 設 NOTIFY_WEBHOOK_URL 時另外送出（Discord／Slack）
 BACKUP_SUBDIRS = ("data", "logs", "output", "state")   # 每日備份的資料夾；.env 設 BACKUP_DIR（例：Google 雲端硬碟資料夾）
 
+# ----- 下載時間上限（10/20 晚上 yfinance 卡住整個收集排程）-----
+YF_TIMEOUT_SEC = 240              # 每次 yfinance 下載的上限（秒）；逾時：特徵改用官方價量補最後一根、籌碼成交量改用官方、市場層改用 MI_INDEX
+TWSE_INDEX_URL = "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date={yyyymmdd}&type=IND&response=json"   # A-N32：TAIEX 收盤（發行量加權股價指數）
+
+# ----- B12 除權息（B-N24）-----
+CORP_ACTIONS_DIR = "data/corp_actions"   # ② 除權息 YYYY-MM-DD.csv 與 .sources.json
+CORP_ACTIONS_PAST_DAYS = 90       # 收集 d 之前幾個日曆日（約 60 個交易日）
+CORP_ACTIONS_FUTURE_DAYS = 15     # 收集 d 之後幾個日曆日（約 10 個交易日）
+CORP_ACTIONS_SOURCES = [          # (名稱, authority, 網址)；{start}/{end} = YYYYMMDD、{start_roc} = 115/10/20、{start_slash} = 2026/10/20
+    ("TWSE 除權除息計算結果表", "twse", "https://www.twse.com.tw/rwd/zh/exRight/TWT49U?startDate={start}&endDate={end}&response=json"),
+    ("TWSE 除權除息預告表", "twse", "https://www.twse.com.tw/rwd/zh/exRight/TWT48U?response=json"),
+    ("TPEx 除權除息計算結果", "tpex", "https://www.tpex.org.tw/www/zh-tw/bulletin/exDailyQ?startDate={start_slash}&endDate={end_slash}&response=json"),   # 待 --probe 實測
+]
+
+# ----- B13 新聞量化（P-A18；H 的尺度為 B 暫定，N2 原文確認後調整）-----
+NEWS_STATS_DIR = "data/news_stats"    # H4 用的每日計數歷史（新聞分數放 config.NEWS_SCORES_DIR，A 定義）
+NEWS_SCORE_CUTOFF = "19:05"       # cutoff = min(現在, d 的這個時間)；晚上排程 19:10 收集後評分
+NEWS_SCORE_DEADLINE = "19:36"     # 晚上排程必須在這之前寫完 csv（run_evening 19:40）；之後的事件不再送 LLM（status = partial）
+NEWS_SCORE_MAX_SEC = 1500         # 其他時間每次最多執行秒數
+NEWS_EVENT_SIM = 0.5              # 同事件：標題字元 bigram Jaccard 相似度門檻（48 小時內）
+NEWS_EVENT_OVERLAP = 0.7          # 同事件：有共同代號時，較短標題的 bigram 有 7 成出現在另一則
+NEWS_LLM_BATCH = 20               # 每次 LLM 呼叫送幾個事件（免費額度每分鐘次數有限，一批多送一點）
+NEWS_LLM_MIN_INTERVAL_SEC = 7     # 兩次 LLM 呼叫至少間隔幾秒（免費額度約每分鐘 10 次）
+NEWS_LLM_QUOTA_WAIT_SEC = 65      # 第一次遇到 429 時等多久再試；第二次就停止（剩下的下次再評）
+NEWS_LLM_FILTER = True            # True：只送「有 103 檔代號」或「標題／摘要含下列關鍵字或 103 檔簡稱」的事件（省額度）
+NEWS_LLM_KEYWORDS = ("AI", "人工智慧", "半導體", "晶片", "晶圓", "IC", "伺服器", "輝達", "NVIDIA", "GPU", "ASIC", "HBM",
+                     "記憶體", "DRAM", "PCB", "載板", "散熱", "封裝", "封測", "CoWoS", "先進製程", "資料中心", "電源",
+                     "光通訊", "矽光子", "網通", "交換器", "供應鏈", "電子")
+NEWS_LLM_RETRIES = 1              # 每批失敗重試次數
+NEWS_H1_PER_ARTICLE = 20          # H1 = min(100, 48 小時內篇數 × 20)（5 篇 = 100）
+NEWS_H3_PER_SOURCE = 25           # H3 = min(100, 不同來源數 × 25)（4 個來源 = 100）
+NEWS_H4_DAYS = 5                  # H4 = 近 5 天中有新聞的天數 ÷ 5 × 100
+NEWS_CHARS_PER_TOKEN = 2          # llm.ask_llm 不回傳 token 數，meta 以字數 ÷ 2 估算（tokens_estimated = true）
+
+# ----- B15 ETF 說明文件（官方範本：名稱 20 字內以「主動」開頭、主題 50 字內、理念 100～300 字）-----
+ETF_DOC_NAME_MAX = 20
+ETF_DOC_THEME_MAX = 50
+ETF_DOC_PHILOSOPHY_RANGE = (100, 300)
+ETF_DOC_MAX_TRIES = 3
+ETF_DOC_FORBIDDEN = ("基本面", "估值", "本益比", "融資", "融券", "EPS", "ROE", "毛利率")   # 開賽版沒有的因子，不可宣告
+
 # ----- B7 新聞（P-A10）-----
 NEWS_DIR = "data/news"            # ② 新聞 YYYY-MM-DD.jsonl（檔名 = 抓取當天的日曆日）
 NEWS_LOG_PATH = "logs/news_history.csv"      # 每次收集、每個來源的筆數與成敗
