@@ -518,6 +518,8 @@ def decide(run: DailyRun, registry: dict, order) -> tuple[str, dict] | None:
                 traceback.print_exc()
                 break
             dplan, errs = assemble(run, plan)
+            if not errs and name != FALLBACK and importlib.util.find_spec("strategy_check") is not None:
+                errs = importlib.import_module("strategy_check").check(dplan, run.state, run.prev_close)  # B14（P-A19）
             if not errs:
                 run.tried.append(f"{name}:通過" + (f"（重寫 {attempt} 次）" if attempt else ""))
                 for n in plan.get("notes") or []:
