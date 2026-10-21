@@ -6,7 +6,7 @@ AI CUP 2026 玉山人工智慧公開挑戰賽「Agent 基金經理人」參賽�
 
 投資主題：**台灣 AI 供應鏈子產業動能輪動**。可投資範圍為策略組產業分類的 103 檔（14 個子產業）；每週選出 6 個主力子產業，每個子產業 4 檔趨勢股＋0–1 檔超跌反彈股，總持股 24–30 檔。
 
-> **目前狀態（2026-10-21）：開賽前開發中，版本 v2.1。** 每日一鍵流程、保底版、評分引擎版（A3'、A8、A9、A10）已完成，待合併後成為 v3.0（M3a，10/22 晚第一次正式試運行）。新聞量化、LLM 敘述（M3b，10/24）開發中；10/25 18:00 凍結為開賽版 v3.2。
+> **目前狀態（2026-10-21）：開賽前開發中。** `main` 已含評分引擎版（A3'、A8、A9、A10）與 B12–B16（除權息、新聞量化、本隊門檻檢查、ETF 說明文件、重播）；10/22 晚 M3a 試運行通過後打 v3.0。LLM 敘述（A6，M3b 10/24）開發中；新聞量化與 ETF 說明文件待 LLM 額度實跑；10/25 18:00 凍結為開賽版 v3.2。
 
 ---
 
@@ -35,7 +35,7 @@ AI CUP 2026 玉山人工智慧公開挑戰賽「Agent 基金經理人」參賽�
 
 | 工作 | 負責 | 模組 | 狀態 |
 | --- | --- | --- | --- |
-| C1 介面約定 | A + B | `contracts.md`、`tests/fixtures/` | ✅ 10/13（目前 contracts v1.6） |
+| C1 介面約定 | A + B | `contracts.md`、`tests/fixtures/` | ✅ 10/13（目前 contracts v1.7） |
 | B1 交易日曆 | B | `trade_calendar.py`、`trade_holidays.csv` | ✅ 10/13 |
 | B2 官方價量收集（上市自動回補 5 日） | B | `data_official.py`、`collect_daily.py` | ✅ 10/13（10/18 上市改 MI_INDEX） |
 | B3 股數換算與數字檢查 | B | `derive_orders.py` | ✅ 10/13 |
@@ -43,7 +43,7 @@ AI CUP 2026 玉山人工智慧公開挑戰賽「Agent 基金經理人」參賽�
 | **M1 驗證器** | A + B | `tests/test_m1.py` | ✅ 10/13 |
 | B4 帳務（DataPack 為準、自算核對） | B | `ledger.py` | ✅ 10/14 |
 | A3 保底 Agent | A | `fallback_agent.py` | ✅ 10/16 |
-| B5 特徵表（31 欄） | B | `features.py` | ✅ 10/16（31 欄 10/20） |
+| B5 特徵表（35 欄） | B | `features.py` | ✅ 10/16（31 欄 10/20、35 欄 10/21） |
 | A4 每日一鍵流程 | A | `run_all.py` | ✅ 10/18；10/21 帳務斷鏈自動補結算、時段保護 |
 | B9 籌碼、B11 市場層 | B | `chips.py`、`market.py` | ✅ 10/18（上櫃籌碼依日期回補 10/20） |
 | A5 事實層（observations、sources） | A | `observations.py` | ✅ 10/19 |
@@ -56,12 +56,12 @@ AI CUP 2026 玉山人工智慧公開挑戰賽「Agent 基金經理人」參賽�
 | A9 配置（子產業、個股、現金、上限與溢出、整張、Active Share、不足時補足） | A | `allocation.py` | ✅ 10/21 |
 | A10 出場與每週調整（停損、移動停損、預警、MOPS、超限減碼、子產業降碼、換股、超過 30 檔刪減、除權息） | A | `exits.py` | ✅ 10/21 |
 | 評分引擎決策來源（A8＋A10＋A9 → D-Plan） | A | `scoring_engine.py` | ✅ 10/21（**M3a** 10/22） |
-| B14 本隊門檻檢查 | B | `strategy_check.py` | 🔲 10/22 |
-| B12 除權息事件 | B | `corp_actions.py`（暫名） | 🔲 10/22 |
-| B16 歷史日期重播 | B | `scripts/replay.py` | 🔲 10/22（M3a） |
-| B13 新聞量化（103 檔） | B | `news_scoring.py`、`prompts/news.md` | 🔲 10/23 |
+| B14 本隊門檻檢查 | B | `strategy_check.py` | ✅ 10/21（PR #17） |
+| B12 除權息事件 | B | `corp_actions.py` | ✅ 10/21（PR #17） |
+| B16 歷史日期重播 | B | `scripts/replay.py` | ✅ 10/21（PR #17；M3a 10/22） |
+| B13 新聞量化（103 檔） | B | `news_scoring.py`、`prompts/news.md` | ✅ 10/21（PR #17；待 LLM 額度實跑） |
 | A5' 事實層加市場、子產業與新聞事實 | A | `observations.py`、`scoring_engine.py` | 🔲 10/23 |
-| B15 ETF 投資策略說明文件 | B | `etf_doc.py`、`prompts/etf_doc.md` | 🔲 10/23 產出、10/24 繳交 |
+| B15 ETF 投資策略說明文件 | B | `etf_doc.py`、`prompts/etf_doc.md` | ✅ 10/21（PR #17；待 LLM 額度產出，10/24 繳交） |
 | A6 LLM 敘述與否決 | A | `agent_llm.py`、`llm.py`、`prompts/` | 🔲 10/24（**M3b**） |
 
 ### 版本
@@ -74,12 +74,12 @@ AI CUP 2026 玉山人工智慧公開挑戰賽「Agent 基金經理人」參賽�
 | **v1.0** | 2026-10-14 | `126bdee`（PR #5） | 正式規則：介面約定、交易日曆、官方價量、股數換算、D-Plan 驗證器（M1）、DataPack 帳務（PR #1–#5） |
 | **v2.0** | 2026-10-19 | `e27ec52`（PR #10） | 每日一鍵流程：保底 Agent、特徵、run_all、籌碼、市場層、事實層、Active Share、排程（M2；PR #6–#11） |
 | v2.1 | 2026-10-21 | `8fa224e`（PR #12） | 新聞與 MOPS 收集、特徵 31 欄、上櫃籌碼依日期回補 |
-| **v3.0** | 2026-10-22（預定） | M3a 試運行所用的 commit | 評分引擎版（策略 v3）：A3'、A8、A9、A10、B14 |
-| v3.1 | 2026-10-24（預定） | M3b 通過時的 commit | 新聞量化與 LLM 敘述：B13、A5'、A6 |
+| **v3.0** | 2026-10-22（預定） | M3a 試運行所用的 commit | 評分引擎版（策略 v3）：A3'、A8、A9、A10、A5'、B12、B14、B16 |
+| v3.1 | 2026-10-24（預定） | M3b 通過時的 commit | 新聞量化、ETF 說明文件與 LLM 敘述：B13、B15、A6 |
 | v3.2 | 2026-10-25 18:00（預定） | 凍結時的 commit | **開賽版** |
 
 - 版號規則：大版本 = 系統的主要階段（v1 正式規則、v2 每日流程、v3 評分引擎與策略 v3）；開賽後修 bug 或改參數用 v3.2.1、v3.2.2…，策略改版（例如新聞由影子模式轉為正式計分）用 v3.3。
-- 文件有自己的修訂號（例如計畫 v3.1、協作約定 v1.3.1、contracts v1.6、選股設計 v2.1），一律寫出文件名稱，不和程式版本混用。計畫 v3.x 與程式 v3.x 都對應策略 v3。
+- 文件有自己的修訂號（例如計畫 v3.1、協作約定 v1.3.1、contracts v1.7、選股設計 v2.1），一律寫出文件名稱，不和程式版本混用。計畫 v3.x 與程式 v3.x 都對應策略 v3。
 
 ---
 
@@ -112,7 +112,7 @@ AI CUP 2026 玉山人工智慧公開挑戰賽「Agent 基金經理人」參賽�
 | 時間（台北） | 執行 | 內容 |
 | --- | --- | --- |
 | T-1 19:00–19:30 | 輪值人 | 下載 DataPack 放到 `state/`（只輸入資料，不決定交易） |
-| T-1 19:10 | `scripts/collect_daily.bat` | 官方價量、籌碼、市場層、新聞與 MOPS（B） |
+| T-1 19:10 | `scripts/collect_daily.bat` | 官方價量、籌碼、市場層、除權息、新聞與 MOPS、新聞評分（B；新聞評分 19:38 前寫完） |
 | T-1 19:40 | `scripts/run_evening.bat` | 晚上版 `run_all`（下面的步驟 ①–⑧）→ 通知 → 備份；之後人工上傳 |
 | T 日 07:30 | `scripts/collect_daily.bat` | 再收集一次（上市資料補齊） |
 | T 日 07:45 | `scripts/run_morning.bat` | 清晨版：晚上沒交成功就補跑；有交過則用官方收盤價重算股數，不同就同檔名重產（**不重新評分、不改決策**） |
@@ -177,7 +177,7 @@ AI CUP 2026 玉山人工智慧公開挑戰賽「Agent 基金經理人」參賽�
 | `etf_list.csv` | B | 官方主動型 ETF 列表（Active Share 比較對象） |
 | `trade_holidays.csv` | B | 休市日 |
 | `contracts.md` | A + B | 介面約定 |
-| `prompts/`★ | A、B | Agent 使用的 prompt（`news.md` B13、`etf_doc.md` B15、敘述 A6） |
+| `prompts/` | A、B | Agent 使用的 prompt（`news.md` B13、`etf_doc.md` B15、敘述 A6） |
 
 **L1 資料收集（B）**
 
@@ -188,15 +188,15 @@ AI CUP 2026 玉山人工智慧公開挑戰賽「Agent 基金經理人」參賽�
 | `chips.py` | 三大法人買賣超、外資持股 |
 | `market.py` | TAIEX、NASDAQ、SOX、TAIEX 歷史 |
 | `news_collect.py` | 新聞與 MOPS 重大訊息 |
-| `corp_actions.py`★ | 除權息事件（B12） |
+| `corp_actions.py` | 除權息事件（B12） |
 | `active_share.py` | 主動型 ETF 持股更新；Active Share 預檢與檢查 |
 
 **L2 特徵與新聞量化（B）**
 
 | 檔案 | 內容 |
 | --- | --- |
-| `features.py` | yfinance 日線 → 技術指標 31 欄 |
-| `news_scoring.py`★ | 新聞 LLM 量化、快取、彙總到 103 檔（B13） |
+| `features.py` | yfinance 日線 → 技術指標 35 欄（缺當天 K 棒時用官方價量補） |
+| `news_scoring.py` | 新聞 LLM 量化、快取、彙總到 103 檔（B13） |
 
 **L2.5 評分、出場與配置（A）**
 
@@ -205,7 +205,7 @@ AI CUP 2026 玉山人工智慧公開挑戰賽「Agent 基金經理人」參賽�
 | `scoring.py` | 技術、籌碼、風險、超跌反彈、基本資格、產業動能、AIMomentumScore → `state/scores_<d>.json` |
 | `exits.py` | 持股紀錄 `state/strategy_<d>.json`、停損、移動停損、預警、MOPS、降碼、換股 |
 | `allocation.py` | 入選子產業與個股、目標現金、權重、上限與溢出、整張、Active Share、不足時補足 |
-| `strategy_check.py`★ | 本隊門檻檢查（B14，B 負責） |
+| `strategy_check.py` | 本隊門檻檢查（B14，B 負責） |
 
 **L3 事實與決策來源（A）**
 
@@ -231,12 +231,12 @@ AI CUP 2026 玉山人工智慧公開挑戰賽「Agent 基金經理人」參賽�
 
 | 檔案 | 內容 |
 | --- | --- |
-| `scripts/collect_daily.bat` | 資料收集（19:10、07:30） |
+| `scripts/collect_daily.bat` | 資料收集（19:10、07:30）：官方價量 → 籌碼 → 市場層 → 除權息 → 新聞 → 新聞評分 |
 | `scripts/run_evening.bat`、`scripts/run_morning.bat` | 晚上版（19:40）、清晨版（07:45）run_all → 通知 → 備份 |
 | `scripts/update_etf_holdings.bat` | 每週更新主動型 ETF 持股（週日 20:00） |
-| `scripts/replay.py`★ | 歷史日期重播（B16） |
+| `scripts/replay.py` | 歷史日期重播（B16） |
 | `notify.py`、`backup.py` | 通知（Discord／Slack webhook）、每日備份 |
-| `etf_doc.py`★ | ETF 投資策略說明文件產生器（B15） |
+| `etf_doc.py` | ETF 投資策略說明文件產生器（B15） |
 
 **舊檔與測試**
 
@@ -428,7 +428,7 @@ cd <專案路徑>\Trading_Agent
 ## 8. 測試
 
 ```powershell
-pytest                          # 全部（10/21：361 passed、6 skipped）
+pytest                          # 全部（10/21 合併 PR #17 後：404 passed、6 skipped）
 pytest tests/test_m1.py -v      # 只跑 M1 驗證器整合檢查
 ```
 
@@ -450,6 +450,7 @@ pytest tests/test_m1.py -v      # 只跑 M1 驗證器整合檢查
 | `test_run_all.py` | **M2**：第一天與第二天端到端；決策來源清單與退回重寫；DataPack 未就緒、帳務失敗與沿用、帳務斷鏈自動補結算；收盤價來源順序；清晨重算；開賽第一天全現金；時段保護（結束代碼 3） |
 | `test_features.py`、`test_chips.py`、`test_market.py`、`test_news_collect.py` | B 的特徵、籌碼、市場層、新聞收集 |
 | `test_active_share.py`、`test_notify_backup.py` | Active Share、通知與備份 |
+| `test_strategy_check.py`、`test_news_scoring.py`、`test_corp_actions.py`、`test_etf_doc.py`、`test_replay.py` | B14 本隊門檻、B13 新聞量化、B12 除權息、B15 ETF 說明文件、B16 重播 |
 | `test_m1.py` | **M1**：補齊版正例 0 則錯誤；官方正例只剩持股覆蓋；官方反例抓到孤兒決策、股數不符、宣告矛盾、現金不在區間 |
 | `test_release_ready.py` | 上線前檢查（平常略過，見第 11 節） |
 
