@@ -4,7 +4,7 @@
     python notify.py text "訊息"                      直接送一則
 
 通知一律寫進 logs/notify.log；.env 有 NOTIFY_WEBHOOK_URL 時另外 POST（Discord 用 content、Slack 用 text，兩個欄位都送）。
-結束代碼（contracts ⑦）：0 正常、2 改交保底版（警告）、1 沒有產出（緊急）。
+結束代碼（contracts ⑦）：0 正常、2 改交保底版（警告）、1 沒有產出（緊急）、3 時段不對這次不執行（A-N34）。
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ import config
 from trade_calendar import now_taipei
 
 ROOT = Path(__file__).resolve().parent
-LEVEL = {0: "✅ 正常", 2: "⚠️ 改交保底版", 1: "🚨 沒有產出 D-Plan"}
+LEVEL = {0: "✅ 正常", 2: "⚠️ 改交保底版", 1: "🚨 沒有產出 D-Plan", 3: "⏭ 略過（時段不對）"}
 
 
 def _p(rel) -> Path:
@@ -79,7 +79,9 @@ def run_message(phase: str, code: int, r: dict | None = None) -> str:
              f"檔案 {r.get('file') or '—'}　版本 {r.get('code_version')}"]
     if r.get("notes"):
         lines.append(f"備註 {r['notes'][:300]}")
-    if code == 1:
+    if code == 3:
+        lines.append("今天的 D-Plan 由晚上版產出，不需處理")
+    elif code == 1:
         lines.append("請立刻檢查 logs/run_history.csv；08:55 前沒有檔案就會被記警告")
     elif code == 2:
         lines.append("已交保底版；請在 08:30 前確認檔案已上傳")

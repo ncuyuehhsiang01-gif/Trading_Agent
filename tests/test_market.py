@@ -56,3 +56,26 @@ def test_build_writes_files(tmp_path, monkeypatch):
     assert src[0]["authority"] == "vendor"
     assert (tmp_path / "market" / "taiex_history.csv").exists()
     assert any("nasdaq" in n for n in res["notes"])
+
+
+# ---------- A-N32：TAIEX 收盤改用 MI_INDEX 補 ----------
+
+def test_parse_taiex_mi_index():
+    js = {"tables": [{"title": "價格指數(臺灣證券交易所)", "fields": ["指數", "收盤指數", "漲跌(+/-)", "漲跌點數"],
+                      "data": [["寶島股價指數", "50,000.00", "+", "1"], ["發行量加權股價指數", "46,822.08", "-", "289"]]}]}
+    assert mk.parse_taiex_mi_index(js) == 46822.08
+    assert mk.parse_taiex_mi_index({"tables": []}) is None
+
+
+def test_build_fills_taiex_from_mi_index(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "MARKET_DIR", str(tmp_path / "market"))
+    s = _series()
+    prev = s[s.index.date < D]                       # yfinance 還沒有 D
+    res = mk.build(D, {"taiex": prev}, fetch_close=lambda d: 12345.0)
+    assert res["data"]["taiex_close"] == 12345.0
+    assert any("MI_INDEX" in n for n in res["notes"])
+    src = json.loads((tmp_path / "market" / f"{D.isoformat()}.sources.json").read_text(encoding="utf-8"))
+    assert [x["authority"] for x in src] == ["vendor", "twse"]
+    # yfinance 完全沒有資料 → 用 taiex_history.csv（上一次寫的）＋ MI_INDEX
+    res2 = mk.build(D, {}, fetch_close=lambda d: 12345.0)
+    assert res2["data"]["taiex_close"] == 12345.0

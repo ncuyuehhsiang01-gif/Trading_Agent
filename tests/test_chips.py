@@ -177,3 +177,36 @@ def test_build_otc_backfill_failure_stops_early(tmp_path, monkeypatch):
     res = chips.build(d, fetch=True, volume={})
     assert len(calls) == len(config.TPEX_3INSTI_HIST_URLS)        # 第一天失敗就停
     assert res["missing"] == ["6488"] and any("不再嘗試" in n for n in res["notes"])
+
+
+def test_volume_prefers_official(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "OFFICIAL_DIR", str(tmp_path / "official"))
+    (tmp_path / "official").mkdir()
+    d1, d2 = date(2026, 10, 15), date(2026, 10, 16)
+    (tmp_path / "official" / f"{d2}.csv").write_text("code,market,close,trade_volume\n6488,上櫃,100,5000\n", encoding="utf-8")
+    calls = []
+
+    def fake_dl(universe, days):
+        calls.append(days)
+        return {"6488": {d1: 7000.0, d2: 9999.0}}
+
+    monkeypatch.setattr(chips, "download_volume", fake_dl)
+    notes = []
+    vol = chips.get_volume([{"code": "6488", "market": "上櫃"}], [d1, d2], notes)
+    assert calls == [[d1]] and vol["6488"] == {d2: 5000.0, d1: 7000.0}     # 官方有的日子不用 yfinance
+
+    def slow(universe, days):
+        raise chips.do.FetchTimeout("yfinance 成交量下載超過 240 秒沒有回應")
+
+    monkeypatch.setattr(chips, "download_volume", slow)
+    notes = []
+    vol = chips.get_volume([{"code": "6488", "market": "上櫃"}], [d1, d2], notes)
+    assert vol["6488"] == {d2: 5000.0} and "volume 留空" in notes[0]
+
+
+def test_run_with_timeout():
+    import time as _t
+    assert chips.do.run_with_timeout(lambda: 5, 1) == 5
+    with pytest.raises(chips.do.FetchTimeout):
+        chips.do.run_with_timeout(_t.sleep, 0.2, 2)
+    chips.do.TIMED_OUT = False

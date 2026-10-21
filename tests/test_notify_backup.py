@@ -19,6 +19,8 @@ def test_run_message_levels():
     assert "保底" in notify.run_message("evening", 2, r)
     assert "沒有產出" in notify.run_message("morning", 1, r) and "08:55" in notify.run_message("morning", 1, r)
     assert "2026-10-20" in notify.run_message("evening", 0, r)
+    m3 = notify.run_message("morning", 3, r)                 # A-N34：時段不對、這次不執行
+    assert "⏭ 略過（時段不對）" in m3 and m3.endswith("今天的 D-Plan 由晚上版產出，不需處理")
 
 
 def test_send_writes_log_without_webhook(tmp_path, monkeypatch):

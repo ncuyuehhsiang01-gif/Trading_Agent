@@ -208,3 +208,11 @@ def test_three_day_chain(work):
     s27 = _json("portfolio_state_expected.json")
     assert s29["cash"] == pytest.approx(s27["cash"])                 # 沒有委託，現金不變
     assert s29["nav"] != pytest.approx(s27["nav"])                   # 淨值隨收盤價變動
+
+
+def test_real_trial_datapack_not_ready():
+    """10/21 從後台下載的真實 DataPack（試運行，trade_date 10/22）：沒有結算資料 → DataPackNotReady。"""
+    dp = json.loads((Path(__file__).parent / "fixtures" / "contracts" / "datapack_trial_2026-10-22.json").read_text(encoding="utf-8"))
+    assert dp["team_id"] == "TEAM_11624" and dp["account"] is None
+    with pytest.raises(ledger.DataPackNotReady, match="prev_settlement"):
+        ledger.state_from_datapack(dp)

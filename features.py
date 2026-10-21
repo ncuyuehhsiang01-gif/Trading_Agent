@@ -33,6 +33,15 @@
     ma10                  10 日簡單移動平均（元）
     up_streak_days        到計算日為止連續上漲天數（收盤 > 前一日收盤）；今天沒漲 = 0
     up_streak_ret         該段連續上漲的累積報酬 = close / 上漲前一天的 close − 1；up_streak_days = 0 時為 0
+  P-A17 新增（N5 量比、風險表跳空風險；跳空判斷標準待問卷 T13）
+    vol_ratio_1d          量比 = 今日成交量 ÷ 近 20 日均量（含當日）；與 volume_ratio（5 日 ÷ 20 日）不同
+    gap_days_ago          近 10 個交易日（含今天）內最近一次跳空距今幾天（今天跳空 = 0）；沒有跳空留空
+    gap_dir               該次跳空方向：1 向上（最低 > 前一日最高）、−1 向下（最高 < 前一日最低）；沒有跳空留空
+    gap_filled            之後是否回補：向上跳空後任一日最低 ≤ 跳空前一日最高 = 1，向下跳空後任一日最高 ≥ 跳空前一日最低 = 1，
+                          否則 0（今天才跳空 = 0）；沒有跳空留空
+  最後一根 K 棒（A-N32）：yfinance 還沒有計算日的 K 棒時，用官方價量 data/official/<d>.csv 的 OHLCV 補上
+    （yfinance 還原價以最新一天為基準，最新一天的還原比例 = 1，所以官方未還原價可以直接接上）；
+    大盤用 data/market/taiex_history.csv（market.py 已用 MI_INDEX 補上）。
   定義補充（A-N27）：
     volume_ratio 的分母（20 日均量）包含計算日當天，分子（5 日均量）也包含當天。
     high_60d 是近 60 個交易日（含當天）的最高「最高價」（還原權值），不是最高收盤價。
@@ -68,8 +77,10 @@ NEW_COLUMNS = ["ma5", "ma20", "ma60", "ma60_slope_20d",
                "chg_1d", "gap_flag", "avg_trade_value_20d", "high_60d"]
 V3_COLUMNS = ["mdd_20d", "beta_60d", "below_ma60_days", "trade_days_20d"]   # P-A14（策略 v3，往右加欄）
 P15_COLUMNS = ["close_pos", "ma10", "up_streak_days", "up_streak_ret"]       # P-A15（B5''，往右加欄）
-COLUMNS = BASE_COLUMNS + NEW_COLUMNS + V3_COLUMNS + P15_COLUMNS
-INT_COLUMNS = ("gap_flag", "below_ma60_days", "trade_days_20d", "up_streak_days")
+P17_COLUMNS = ["vol_ratio_1d", "gap_days_ago", "gap_dir", "gap_filled"]        # P-A17（往右加欄）
+COLUMNS = BASE_COLUMNS + NEW_COLUMNS + V3_COLUMNS + P15_COLUMNS + P17_COLUMNS
+INT_COLUMNS = ("gap_flag", "below_ma60_days", "trade_days_20d", "up_streak_days", "gap_days_ago", "gap_dir", "gap_filled")
+GAP_LOOKBACK = 10   # P-A17：近幾個交易日內找跳空（問卷 T13）
 MARKET_CODE = "TAIEX"     # bars 裡大盤的鍵（beta、成交連續性用）
 MARKET_TICKER = "^TWII"
 # 每個欄位至少需要幾根 K 棒（含今天）
@@ -79,11 +90,12 @@ MIN_BARS = {"ret_5d": 6, "ret_20d": 21, "vol_20d": 21, "ma20_gap": 20, "volume_r
             "rsi14": 30, "plus_di": 30, "minus_di": 30, "adx14": 45, "atr14": 30, "atr_pct": 30,
             "chg_1d": 2, "gap_flag": 2, "avg_trade_value_20d": 20, "high_60d": 60,
             "mdd_20d": 20, "beta_60d": 61, "below_ma60_days": 60, "trade_days_20d": 1,
-            "close_pos": 1, "ma10": 10, "up_streak_days": 2, "up_streak_ret": 2}
+            "close_pos": 1, "ma10": 10, "up_streak_days": 2, "up_streak_ret": 2,
+            "vol_ratio_1d": 20, "gap_days_ago": 2, "gap_dir": 2, "gap_filled": 2}
 ROUND = {"ma5": 2, "ma20": 2, "ma60": 2, "atr14": 4, "macd_dif": 4, "macd_dea": 4, "macd_hist": 4,
          "macd_hist_5d_ago": 4, "rsi14": 2, "plus_di": 2, "minus_di": 2, "adx14": 2,
          "avg_trade_value_20d": 0, "high_60d": 2, "gap_flag": 0, "below_ma60_days": 0, "trade_days_20d": 0,
-         "close_pos": 4, "ma10": 2, "up_streak_days": 0}
+         "close_pos": 4, "ma10": 2, "up_streak_days": 0, "vol_ratio_1d": 4}
 
 
 class StaleDataError(RuntimeError):
@@ -183,6 +195,10 @@ def indicators(df: pd.DataFrame, market: pd.Series | None = None) -> dict:
     out["up_streak_days"] = k
     out["up_streak_ret"] = c.iloc[-1] / c.iloc[-1 - k] - 1 if k else 0.0
 
+    # P-A17
+    out["vol_ratio_1d"] = v.iloc[-1] / v20 if n >= 20 and v20 > 0 else None
+    out.update(gap_record(h, l))
+
     out["beta_60d"] = None
     out["trade_days_20d"] = int((v.iloc[-20:] > 0).sum())
     if market is not None and len(market):
@@ -205,6 +221,25 @@ def indicators(df: pd.DataFrame, market: pd.Series | None = None) -> dict:
         else:
             clean[k] = int(x) if k in INT_COLUMNS else round(float(x), ROUND.get(k, 6))
     return clean
+
+
+def gap_record(h: pd.Series, l: pd.Series, lookback: int = GAP_LOOKBACK) -> dict:
+    """P-A17：近 lookback 個交易日（含今天）內最近一次跳空的 距今天數、方向、之後是否回補。沒有跳空 → 三欄 None。"""
+    n = len(h)
+    none = {"gap_days_ago": None, "gap_dir": None, "gap_filled": None}
+    for i in range(n - 1, max(0, n - lookback) - 1, -1):
+        if i == 0:
+            break
+        if l.iloc[i] > h.iloc[i - 1]:
+            direction, ref = 1, h.iloc[i - 1]
+            filled = bool((l.iloc[i + 1:] <= ref).any())
+        elif h.iloc[i] < l.iloc[i - 1]:
+            direction, ref = -1, l.iloc[i - 1]
+            filled = bool((h.iloc[i + 1:] >= ref).any())
+        else:
+            continue
+        return {"gap_days_ago": n - 1 - i, "gap_dir": direction, "gap_filled": int(filled)}
+    return none
 
 
 def close_pos(high, low, close) -> float | None:
@@ -235,6 +270,71 @@ def load_official_ohlc(d: date) -> dict[str, tuple[float, float, float]]:
             if not any(math.isnan(x) for x in (h, l, c)):
                 out[r["code"].strip()] = (h, l, c)
     return out
+
+
+def load_official_bars(d: date) -> dict[str, dict]:
+    """官方價量 → {代號: {Open, High, Low, Close, Volume}}（A-N32 補最後一根用）；開盤價缺時用收盤價。"""
+    p = _p(config.OFFICIAL_DIR) / f"{d.isoformat()}.csv"
+    if not p.exists():
+        return {}
+    out = {}
+    with open(p, encoding="utf-8-sig", newline="") as f:
+        for r in csv.DictReader(f):
+            try:
+                c = float(r.get("close") or "nan")
+                v = float(r.get("trade_volume") or "nan")
+            except ValueError:
+                continue
+            if math.isnan(c) or math.isnan(v) or c <= 0:
+                continue
+            def num(k, default):
+                try:
+                    x = float(r.get(k) or "nan")
+                    return default if math.isnan(x) else x
+                except ValueError:
+                    return default
+            out[r["code"].strip()] = {"Open": num("open", c), "High": num("high", c), "Low": num("low", c),
+                                      "Close": c, "Volume": v}
+    return out
+
+
+def load_taiex_close(d: date) -> float | None:
+    """data/market/taiex_history.csv 中 d 日的 TAIEX 收盤（market.py 寫的，含 MI_INDEX 補值）。"""
+    p = _p(config.MARKET_DIR) / "taiex_history.csv"
+    if not p.exists():
+        return None
+    with open(p, encoding="utf-8-sig", newline="") as f:
+        for r in csv.DictReader(f):
+            if (r.get("date") or "")[:10] == d.isoformat():
+                try:
+                    return float(r["close"])
+                except (KeyError, ValueError):
+                    return None
+    return None
+
+
+def fill_last_bar(d: date, bars: dict[str, pd.DataFrame], official: dict[str, dict],
+                  taiex_close: float | None = None) -> list[str]:
+    """yfinance 還沒有 d 的 K 棒時，用官方價量補上 d（A-N32）。只補「最後一根早於 d」的股票。回傳 notes。"""
+    ts = pd.Timestamp(d)
+    n = 0
+    for code, row in official.items():
+        df = bars.get(code)
+        if df is None or df.empty:
+            continue
+        last = df.index[-1].date()
+        if last >= d:
+            continue
+        bars[code] = pd.concat([df, pd.DataFrame([row], index=[ts])[df.columns.intersection(list(row))]])
+        n += 1
+    notes = [f"yfinance 尚未有 {d} 的 K 棒：{n} 檔以官方價量補上最後一根"] if n else []
+    mkt = bars.get(MARKET_CODE)
+    if taiex_close and mkt is not None and not mkt.empty and mkt.index[-1].date() < d:
+        add = {k: taiex_close for k in ("Open", "High", "Low", "Close")}
+        add["Volume"] = 0.0
+        bars[MARKET_CODE] = pd.concat([mkt, pd.DataFrame([add], index=[ts])[mkt.columns.intersection(list(add))]])
+        notes.append(f"大盤 {d} 收盤以 taiex_history.csv（MI_INDEX）補上")
+    return notes
 
 
 def build_rows(d: date, universe: list[dict], bars: dict[str, pd.DataFrame],
@@ -372,10 +472,13 @@ def build(d: date, bars: dict[str, pd.DataFrame] | None = None) -> dict:
     universe = load_universe()
     try:
         if bars is None:
-            bars = download(universe, end=d)
+            import data_official as do
+            bars = do.run_with_timeout(download, config.YF_TIMEOUT_SEC, universe, end=d, what="yfinance 日線下載")
         fetched_at = now_taipei()
+        pre_notes = fill_last_bar(d, bars, load_official_bars(d), load_taiex_close(d))
         official = load_official_ohlc(d)
         rows, missing, notes = build_rows(d, universe, bars, official)
+        notes = pre_notes + notes
         if not official:
             notes.append(f"沒有 {d} 的官方價量（data/official），close_pos 改用 yfinance K 棒計算")
     except Exception as e:
@@ -420,4 +523,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    import data_official
+    sys.exit(data_official.force_exit(main()))   # 下載逾時時背景執行緒可能還卡著 → 強制結束
