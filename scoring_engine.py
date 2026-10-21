@@ -6,7 +6,8 @@
 3. 第一天（沒有持股）：allocation.allocate 建完整組合
    之後：exits.daily_exits（停損、預警、MOPS、超限減碼）；週末再 exits.weekly_adjust（子產業降碼、換股、超跌反彈轉換）；
    allocation.allocate 只補空位（本週主力子產業內）
-4. 產生 sources／observations（observations.build_facts）、market_view、inferences、decisions、no_trade_decisions；
+4. 產生 sources／observations（observations.build_facts：市場層、組合、個股含籌碼；A5' 再加 14 個子產業事實、
+   新聞模式開啟時加新聞事實）、market_view、inferences、decisions、no_trade_decisions；
    委託一律由 run_all 的 derive_orders 換算（單一出口）
 5. 存 state/strategy_<d>.json（持股紀錄、本週主力子產業、T 日每檔的角色）
 
@@ -40,6 +41,42 @@ def st_ai(scores: dict, c: str) -> float:
 
 def _pct(x: float) -> str:
     return f"{x * 100:.2f}%"
+
+
+def _pct_s(x) -> str:
+    return "—" if x is None else f"{x * 100:+.2f}%"
+
+
+def add_industry_facts(facts, scores: dict, d: date) -> list[str]:
+    """A5'：14 個子產業各一筆事實（成員等權報酬與相對大盤），供產業推論與個股推論引用。
+
+    只放可由特徵表與市場層核對的數字；產業動能分數、排名與入選結果屬推論，寫在 inferences。
+    """
+    notes = []
+    if not facts.feature_src:
+        return ["沒有特徵表來源，子產業事實未寫入"]
+    bench_taiex = (scores.get("regime") or {}).get("taiex_ret_20d") is not None
+    refs = [facts.feature_src] + ([facts.market_src] if bench_taiex and facts.market_src else [])
+    bench = "TAIEX" if bench_taiex else "103 檔等權"
+    b20, b5 = scores.get("taiex_ret_20d"), scores.get("taiex_ret_5d")
+    for i, it in enumerate(scores.get("industries") or [], start=1):
+        vals = {k: it.get(k) for k in ("n_members", "n_scored", "ret_20d", "ret_5d", "rs20", "rs5")}
+        vals.update({"benchmark_ret_20d": b20, "benchmark_ret_5d": b5})
+        if all(vals.get(k) is None for k in ("ret_20d", "ret_5d", "rs20", "rs5")):
+            continue
+        if facts.remaining() <= 0:
+            notes.append(f"observations 名額不足，子產業事實只寫到第 {i - 1} 個")
+            break
+        sub = it["sub_industry"]
+        text = (f"{sub}（{it.get('n_members')} 檔，{it.get('n_scored')} 檔有技術指標）：成員等權近 20 日報酬 "
+                f"{_pct_s(it.get('ret_20d'))}、近 5 日 {_pct_s(it.get('ret_5d'))}；相對 {bench} 20 日 "
+                f"{_pct_s(it.get('rs20'))}、5 日 {_pct_s(it.get('rs5'))}（{d}，還原價）")
+        facts.group_obs[sub] = facts.add(f"O_sub_{i}", "industry", text, vals, refs)
+    return notes
+
+
+def _cap(refs: list[str], n: int = 10) -> list[str]:
+    return list(dict.fromkeys(r for r in refs if r))[:n]
 
 
 def _market_view(regime: dict, decisions: list[dict], state: dict, prev_close: dict, basis: list[str],
@@ -135,11 +172,31 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
 
     # ---- 事實層 ----
     new_codes = [c for c in a.shares if c not in holdings]
+    news_on = scores.get("news_mode", "off") != "off"
+    reserve = max(config.OBS_RESERVED, len(scores.get("industries") or []) + (config.OBS_NEWS_MAX if news_on else 0))
     facts = obs.build_facts(run.trade_date, state, prev_close, run.price_sources, run.price_ref,
                             candidates=new_codes, features_path=run.features_path,
                             official_path=Path(config.OFFICIAL_DIR) / f"{d.isoformat()}.csv",
-                            universe=run.universe)
+                            universe=run.universe,
+                            chips_path=Path(config.CHIPS_DIR) / f"{d.isoformat()}.csv",
+                            market_path=Path(config.MARKET_DIR) / f"{d.isoformat()}.json",
+                            reserve=reserve)
+    notes += facts.notes
+    notes += add_industry_facts(facts, scores, d)
+    if news_on:
+        items = obs.load_news_items(Path(config.NEWS_SCORES_DIR) / f"{d.isoformat()}_items.jsonl")
+        if items:
+            order = list(plan.sells) + list(plan.trims) + new_codes + sorted(holdings)
+            added = obs.add_news(facts, items, order)
+            notes.append(f"新聞事實：{sum(len(v) for v in added.values())} 則（{len(added)} 檔）")
+        else:
+            notes.append(f"新聞模式 {scores.get('news_mode')}，但沒有 {d} 的新聞分數明細（{config.NEWS_SCORES_DIR}），不引用新聞")
     market_refs = facts.market_obs or [facts.observations[0]["obs_id"]]
+
+    def stock_refs(c: str) -> list[str]:
+        s = scores["stocks"].get(c) or {}
+        return _cap((facts.refs_for(c) or market_refs[:1]) + [facts.group_obs.get(s.get("sub_industry"))]
+                    + facts.news_obs.get(c, []))
 
     st = scores["stocks"]
     inferences, decisions, no_trade = [], [], []
@@ -150,7 +207,7 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
         it = next((x for x in scores["industries"] if x["sub_industry"] == v["sub_industry"]), {})
         p = it.get("parts") or {}
         inferences.append({
-            "inf_id": iid, "premise_refs": market_refs,
+            "inf_id": iid, "premise_refs": _cap([facts.group_obs.get(v["sub_industry"])] + market_refs),
             "logic": (f"產業動能分數（RS20 百分位 {p.get('rs20')}、RS5 百分位 {p.get('rs5')}、籌碼 {p.get('chips')}、"
                       f"技術面健康度 {p.get('tech_health')}）加權為 {it.get('score')}，在 14 個子產業排第 {it.get('rank')} 名；"
                       f"入選方式：{v['level']}；子產業預算 {_pct(v.get('budget') or 0)}"),
@@ -167,14 +224,14 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
 
     for c, why in sorted(plan.sells.items()):
         iid = f"I_sell_{c}"
-        inferences.append({"inf_id": iid, "premise_refs": facts.refs_for(c) or market_refs,
+        inferences.append({"inf_id": iid, "premise_refs": stock_refs(c),
                            "logic": f"{why}。{stock_logic(c)}"[:1000], "conclusion": f"{c} 全數出清",
                            "counter_evidence": None})
         decisions.append({"decision_id": f"D_sell_{c}", "ticker": c, "action": "SELL_ALL", "target_weight": 0.0,
                           "inference_refs": [iid]})
     for c, (tw, why) in sorted(plan.trims.items()):
         iid = f"I_trim_{c}"
-        inferences.append({"inf_id": iid, "premise_refs": facts.refs_for(c) or market_refs,
+        inferences.append({"inf_id": iid, "premise_refs": stock_refs(c),
                            "logic": f"{why}。{stock_logic(c)}"[:1000], "conclusion": f"{c} 減碼至 {_pct(tw)}",
                            "counter_evidence": None})
         decisions.append({"decision_id": f"D_trim_{c}", "ticker": c, "action": "TRIM", "target_weight": tw,
@@ -185,7 +242,7 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
         iid = f"I_buy_{c}"
         role = a.roles[c]
         extra = f"超跌反彈分數 {s['rebound']['score']:g}（{'、'.join(s['rebound']['why'])}）；" if role == "rebound" else ""
-        inferences.append({"inf_id": iid, "premise_refs": facts.refs_for(c) or market_refs,
+        inferences.append({"inf_id": iid, "premise_refs": stock_refs(c),
                            "logic": (f"{stock_logic(c)}；{extra}角色：{roles_txt.get(role, role)}；"
                                      f"目標權重 {_pct(a.weights[c])}，不超過個股上限 {_pct(al.stock_cap(c, s, P))}"
                                      f"（含 ATR 風險預算 0.6%）")[:1000],

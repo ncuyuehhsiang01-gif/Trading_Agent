@@ -77,3 +77,52 @@ def test_scoring_unavailable_without_features_falls_back(env, monkeypatch):
     put_datapack(env, "datapack_day1.json", "2026-10-27")
     res = run_all.run_daily(EVENING_DAY1, offline=True, registry=registry())
     assert res.exit_code == run_all.EXIT_FALLBACK and "scoring:無法使用" in res.run.tried
+
+
+def test_market_and_industry_facts_are_cited(env, monkeypatch):
+    """A5'：有市場層與特徵時，D-Plan 有市場事實與子產業事實，產業推論與 market_view 引用它們。"""
+    import observations as obs
+    monkeypatch.setattr(config, "DECISION_SOURCES", ("llm", "scoring", "fallback"))
+    put_official(env, "2026-10-23")
+    put_datapack(env, "datapack_day1.json", "2026-10-27")
+    feat_dir = env / "data/features"
+    feat_dir.mkdir(parents=True, exist_ok=True)
+    rows_ = list(csv.DictReader(open(FIX / "features_sample.csv", encoding="utf-8-sig", newline="")))
+    with open(feat_dir / "2026-10-23.csv", "w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows_[0]))
+        w.writeheader()
+        for r in rows_:
+            w.writerow(dict(r, date="2026-10-23"))
+    (feat_dir / "2026-10-23.sources.json").write_text((FIX / "features_sample.sources.json").read_text(encoding="utf-8"),
+                                                     encoding="utf-8")
+    mdir = env / "data/market"
+    mdir.mkdir(parents=True)
+    (mdir / "2026-10-23.json").write_text(json.dumps({"taiex_close": 23000.0, "taiex_ret_5d": 0.01,
+                                                      "taiex_ret_20d": 0.03, "taiex_ma20_gap": 0.02}), encoding="utf-8")
+    (mdir / "2026-10-23.sources.json").write_text(json.dumps([{"authority": "vendor", "name": "Yahoo Finance 指數日線",
+                                                               "url": "https://finance.yahoo.com/",
+                                                               "content_as_of": "2026-10-23T13:30:00+08:00"}]),
+                                                  encoding="utf-8")
+    sc = fake_scores()
+    sc["regime"]["taiex_ret_20d"] = 0.03
+    sc["taiex_ret_20d"], sc["taiex_ret_5d"] = 0.03, 0.01
+    for i, it in enumerate(sc["industries"]):
+        it.update({"n_members": 5, "n_scored": 4, "ret_20d": 0.05 - 0.01 * i, "ret_5d": 0.01, "rs20": 0.02 - 0.01 * i,
+                   "rs5": 0.0})
+    reg = registry()
+    reg["scoring"] = (lambda run, fb=None: scoring_engine.build(run, scores=sc, P=P, etf_holdings={}, save=False), False)
+    res = run_all.run_daily(EVENING_DAY1, offline=True, registry=reg)
+    assert res.exit_code == run_all.EXIT_PRIMARY and res.kind == "scoring", res.run.notes
+    assert recheck(res) == []
+    d = res.dplan
+    topics = {o["obs_id"]: o["topic"] for o in d["observations"]}
+    assert list(topics.values()).count("industry") == 6 and list(topics.values()).count("market") == 1
+    market_id = next(k for k, v in topics.items() if v == "market")
+    assert d["market_view"]["basis_refs"][0] == market_id
+    ind_ids = {k for k, v in topics.items() if v == "industry"}
+    ind_infs = [i for i in d["inferences"] if "列為主力子產業" in i["conclusion"]]
+    assert len(ind_infs) == 6 and all(i["premise_refs"][0] in ind_ids for i in ind_infs)
+    buy_infs = [i for i in d["inferences"] if i["conclusion"].startswith("新建")]
+    assert buy_infs and all(set(i["premise_refs"]) & ind_ids for i in buy_infs)
+    o = next(o for o in d["observations"] if o["topic"] == "industry")
+    assert "相對 TAIEX" in o["statement"] and "benchmark_ret_20d" in o["values"]

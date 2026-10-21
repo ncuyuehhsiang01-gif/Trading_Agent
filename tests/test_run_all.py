@@ -48,6 +48,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "SUBMISSIONS_PATH", str(tmp_path / "logs" / "submissions.csv"))
     monkeypatch.setattr(config, "DECISION_SOURCES", ("llm", "fallback"))
     monkeypatch.setattr(config, "ETF_HOLDINGS_DIR", str(tmp_path / "data/etf_holdings"))   # 不讀本機 ETF 持股
+    for key, sub in (("CHIPS_DIR", "data/chips"), ("MARKET_DIR", "data/market"), ("NEWS_SCORES_DIR", "data/news_scores")):
+        monkeypatch.setattr(config, key, str(tmp_path / sub))                            # 不讀本機籌碼、市場層、新聞分數
     return tmp_path
 
 
