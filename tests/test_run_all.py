@@ -450,6 +450,17 @@ def test_morning_without_evening_file(env):
 
 # ---------------------------------------------------------------- 命令列與紀錄
 
+def test_late_morning_run_is_skipped(env):
+    """清晨排程錯過 08:55 才補跑（例：10/21 09:23）：T-1 是還沒收盤的今天 → 不執行、結束代碼 3。"""
+    res = run_all.run_daily(datetime(2026, 10, 28, 9, 23, tzinfo=TZ), phase="morning", offline=True,
+                            registry=registry())
+    assert res.exit_code == run_all.EXIT_SKIPPED and res.file is None
+    assert res.run.trade_date.isoformat() == "2026-10-29" and res.run.prev_date.isoformat() == "2026-10-28"
+    row = rows(env / "logs/run_history.csv")[-1]
+    assert row["exit_code"] == "3" and "不執行" in row["notes"]
+    assert not (env / "logs/submissions.csv").exists()
+
+
 def test_parse_args():
     a = run_all.parse_args(["--now", "2026-10-26T19:40", "--phase", "evening", "--no-submit", "--offline"])
     assert a.now == datetime(2026, 10, 26, 19, 40, tzinfo=TZ) and a.phase == "evening"

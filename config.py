@@ -95,6 +95,7 @@ SETTLE_RETRIES = 2                          # ledger.settle 遇到 DataPackNotRe
 SETTLE_RETRY_WAIT_SEC = 120                 # 每次重試前等待的秒數
 SETTLE_CATCHUP_MAX_DAYS = 5                 # 帳務斷鏈時自動補結算的交易日數上限（超過就請人工依序執行 ledger.py --date）
 MORNING_BEFORE = "12:00"                    # 沒有指定 --phase 時，此時間以前視為清晨（morning）
+RUN_NOT_BEFORE_CLOSE = "14:30"              # T-1 就是今天且現在早於此時間（今天還沒收盤、資料未出）→ 不執行（結束代碼 3）
 RUN_HISTORY_PATH = "logs/run_history.csv"   # 每次執行的紀錄
 SUBMISSIONS_PATH = "logs/submissions.csv"   # 介面 ⑤ 提交紀錄
 DATAPACK_SOURCE_URL = "https://www.aicup.tw/"   # TODO：DataPack 當價格來源時的 url；確認參賽者後台網址後替換
