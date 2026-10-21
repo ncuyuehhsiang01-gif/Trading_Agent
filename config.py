@@ -87,7 +87,8 @@ FALLBACK_TRIM_BUFFER = 0.005      # 減碼或加碼時與個股上限保留的�
 FALLBACK_TRIM_AT_OVERWEIGHT_DAYS = 4   # 漲價超限連續達此天數就減碼（官方寬限 5 個交易日）
 
 # ----- A4 每日流程（run_all.py）-----
-DECISION_SOURCES = ("llm", "fallback")      # 決策來源嘗試順序；評分引擎（A8／A9）上線後改為 ("llm", "scoring", "fallback")
+DECISION_SOURCES = ("llm", "scoring", "fallback")   # 決策來源嘗試順序（A10 起加入評分引擎；llm 在 A6 前會略過）
+SCORING_MODEL_VERSION = "rule-based-scoring-v3"     # 評分引擎版自報的 model_version（不使用 LLM，provider 同保底版 other）
 FALLBACK_MODEL_PROVIDER = "other"           # 保底版未使用 LLM，照實自報（10/16 決定；官方抽查會用自報模型重跑）
 FALLBACK_MODEL_VERSION = "rule-based-fallback"
 FIRST_TRADE_DATE = "2026-10-27"             # 初賽第一個交易日；T 不晚於此日且完全沒有帳務時，以全現金起始

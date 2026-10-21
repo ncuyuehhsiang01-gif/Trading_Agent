@@ -1,0 +1,233 @@
+"""評分引擎決策來源（run_all 的 "scoring"；A8 評分＋A10 出場＋A9 配置 → 共同格式）。
+
+流程（晚上版；T-1 = d）：
+1. scoring.score_day(d) → 103 檔分數，存 state/scores_<d>.json
+2. 持股紀錄：exits.update_positions（新進場的買進價、最高收盤、停損）
+3. 第一天（沒有持股）：allocation.allocate 建完整組合
+   之後：exits.daily_exits（停損、預警、MOPS、超限減碼）；週末再 exits.weekly_adjust（子產業降碼、換股、超跌反彈轉換）；
+   allocation.allocate 只補空位（本週主力子產業內）
+4. 產生 sources／observations（observations.build_facts）、market_view、inferences、decisions、no_trade_decisions；
+   委託一律由 run_all 的 derive_orders 換算（單一出口）
+5. 存 state/strategy_<d>.json（持股紀錄、本週主力子產業、T 日每檔的角色）
+
+不使用 LLM：model_provider = other、model_version = config.SCORING_MODEL_VERSION。
+特徵表不是 T-1 的（例如 yfinance 尚未更新）→ raise SourceUnavailable，run_all 改走下一個來源（保底版）。
+"""
+from __future__ import annotations
+
+import math
+from datetime import date
+from pathlib import Path
+
+import allocation as al
+import config
+import derive_orders as dor
+import exits as ex
+import observations as obs
+import scoring
+
+AGENT_NAME = "scoring"
+
+
+def _unavailable(msg: str):
+    import run_all
+    return run_all.SourceUnavailable(msg)
+
+
+def st_ai(scores: dict, c: str) -> float:
+    return (scores["stocks"].get(c) or {}).get("ai_momentum") or 0.0
+
+
+def _pct(x: float) -> str:
+    return f"{x * 100:.2f}%"
+
+
+def _market_view(regime: dict, decisions: list[dict], state: dict, prev_close: dict, basis: list[str],
+                 cash_t: float, n_ind: int) -> dict:
+    nav = float(state["nav"])
+    p = dor.project(state, dor.derive_orders(decisions, state, prev_close), prev_close)
+    nf, cash = p["net_flow"], p["cash_pct"]
+    tol = config.POSTURE_HOLD_TOLERANCE * nav
+    intent = "hold" if abs(nf) <= tol * 0.99 else ("increase" if nf > 0 else "reduce")
+    lo = max(0.0, math.floor((cash - 0.01) * 1000) / 1000)
+    hi = min(config.CASH_DECLARE_MAX, math.ceil((cash + 0.01) * 1000) / 1000)
+    label = regime.get("label", "neutral")
+    stance = {"risk_on": "aggressive", "risk_off": "defensive"}.get(label, "neutral")
+    parts = regime.get("parts") or {}
+    pt = "、".join(f"{k} {v:g}" for k, v in parts.items() if v is not None) or "沒有市場層資料"
+    return {"basis_refs": basis,
+            "logic": (f"市場狀態依風險表市場項（TAIEX 對 MA20、波動率百分位、美股前一晚）加權為 {regime.get('score')}"
+                      f"（{pt}），判定 {label}；本隊持股檔數與現金不隨市場狀態改變，只影響超跌反彈股與風險控管分數。"
+                      f"依產業動能選 {n_ind} 個主力子產業，目標現金 {_pct(cash_t)}；以 T-1 收盤價試算，"
+                      f"委託淨{'買' if nf >= 0 else '賣'} {abs(nf):,.0f} 元、委託後現金 {_pct(cash)}、持股 {p['n_holdings']} 檔"),
+            "regime": label, "stance": stance,
+            "posture": {"net_exposure_intent": intent, "target_cash_pct_range": [lo, hi]},
+            "counter_evidence": None}
+
+
+def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None = None,
+          save: bool = True) -> dict:
+    """依 run（run_all.DailyRun）產生共同格式。測試可傳入 scores、P、etf_holdings。"""
+    P = P or scoring.load_params()
+    d = run.prev_date
+    if scores is None:
+        if not run.features_path or not Path(run.features_path).exists():
+            raise _unavailable(f"沒有 {d} 的特徵表（評分引擎需要 T-1 的特徵）")
+        try:
+            scores = scoring.score_day(d, params=P)
+        except FileNotFoundError as e:
+            raise _unavailable(str(e))
+        stale = sum(1 for s in scores["stocks"].values() if any("特徵日期" in f for f in s["eligibility_fails"]))
+        if stale > len(scores["stocks"]) / 2:
+            raise _unavailable(f"特徵表多數股票的日期不是 {d}（{stale} 檔），評分引擎不使用過期資料")
+        if save:
+            scoring.save_scores(scores)
+    imap = scoring.load_industry_map()
+    subs = {c: v["sub_industry"] for c, v in imap.items()}
+    state, prev_close = run.state, run.prev_close
+    nav = float(state["nav"])
+    holdings = {str(c): int(s) for c, s in (state.get("holdings") or {}).items() if int(s) > 0}
+    notes: list[str] = []
+
+    # 持股紀錄
+    prev = ex.load_strategy(d)
+    official = ex.load_official(d)
+    atr = {c: s["raw"].get("atr_pct") for c, s in scores["stocks"].items()}
+    planned = (prev.get("planned") or {}).get(d.isoformat())
+    strat = ex.update_positions(prev, state, d, official, atr, planned, subs, P, corp=ex.load_corp_actions(d))
+    positions = strat["positions"]
+
+    # 出場與每週調整
+    plan = ex.ExitPlan()
+    industries = None
+    if holdings:
+        plan = ex.daily_exits(positions, scores, state, prev_close, P)
+        strat["weekly"] = ex.record_stops(strat.get("weekly") or {}, plan, positions)
+        selected = [v["sub_industry"] for v in al.pick(scores, P)[0]]
+        if ex.is_week_end(d) or not (strat.get("weekly") or {}).get("selected"):
+            strat["weekly"] = ex.weekly_adjust(plan, positions, scores, state, strat.get("weekly") or {}, P,
+                                               selected, imap)
+            notes.append(f"每週調整（{d}）：本週主力子產業 {'、'.join(selected)}")
+        industries = [s for s in strat["weekly"]["selected"] if s not in plan.demoted]
+    # 超過 30 檔（T12）：先把降碼子產業中 AIMomentumScore 最低的續抱股改為賣出（只賣到不超過為止）
+    if holdings:
+        prelim = al.pick(scores, P, plan.keep, set(plan.sells), fixed=industries,
+                         kept_roles={c: (positions.get(c) or {}).get("role", "trend") for c in plan.keep})[0]
+        n_new = sum(len(v["trend"]) + (1 if v.get("rebound") else 0) for v in prelim)
+        over = len(plan.keep) + n_new - P.strategy["holdings"]["total_max"]
+        demoted_kept = sorted((c for c in plan.keep if (positions.get(c) or {}).get("sub_industry") in plan.demoted
+                               or c in plan.trims), key=lambda c: (st_ai(scores, c), c))
+        for c in demoted_kept[:max(0, over)]:
+            plan.sells[c] = f"持股會超過 {P.strategy['holdings']['total_max']} 檔：賣出降碼子產業中分數最低的 {c}（T12）"
+            plan.trims.pop(c, None)
+            plan.keep.discard(c)
+    kept_roles = {c: (positions.get(c) or {}).get("role", "trend") for c in plan.keep}
+    try:
+        a = al.allocate(scores, state, prev_close, P, keep=plan.keep if holdings else None,
+                        exclude=set(plan.sells), etf_holdings=etf_holdings, industries=industries,
+                        kept_roles=kept_roles, trim_to={c: tw for c, (tw, _) in plan.trims.items()})
+    except al.InsufficientCandidates as e:
+        raise _unavailable(f"配置失敗：{e}")
+    if not holdings:
+        strat["weekly"] = {"date": d.isoformat(), "selected": [v["sub_industry"] for v in a.industries],
+                           "out_weeks": {}, "week_stops": {}}
+    notes += a.notes + plan.notes
+
+    # ---- 事實層 ----
+    new_codes = [c for c in a.shares if c not in holdings]
+    facts = obs.build_facts(run.trade_date, state, prev_close, run.price_sources, run.price_ref,
+                            candidates=new_codes, features_path=run.features_path,
+                            official_path=Path(config.OFFICIAL_DIR) / f"{d.isoformat()}.csv",
+                            universe=run.universe)
+    market_refs = facts.market_obs or [facts.observations[0]["obs_id"]]
+
+    st = scores["stocks"]
+    inferences, decisions, no_trade = [], [], []
+    ind_inf: dict[str, str] = {}
+    for i, v in enumerate(a.industries, start=1):
+        iid = f"I_ind_{i}"
+        ind_inf[v["sub_industry"]] = iid
+        it = next((x for x in scores["industries"] if x["sub_industry"] == v["sub_industry"]), {})
+        p = it.get("parts") or {}
+        inferences.append({
+            "inf_id": iid, "premise_refs": market_refs,
+            "logic": (f"產業動能分數（RS20 百分位 {p.get('rs20')}、RS5 百分位 {p.get('rs5')}、籌碼 {p.get('chips')}、"
+                      f"技術面健康度 {p.get('tech_health')}）加權為 {it.get('score')}，在 14 個子產業排第 {it.get('rank')} 名；"
+                      f"入選方式：{v['level']}；子產業預算 {_pct(v.get('budget') or 0)}"),
+            "conclusion": f"{v['sub_industry']} 列為主力子產業", "counter_evidence": None})
+
+    def stock_logic(c: str) -> str:
+        s = st.get(c)
+        if not s:
+            return f"{c} 不在評分範圍"
+        t = s["tech"]
+        return (f"{c} {s['name']}（{s['sub_industry']}）AIMomentumScore {s['ai_momentum']}："
+                f"技術面 {t['score']}（ADX ×{t['adx_coef']:g}、過熱扣 {t['overheat']:g}）、籌碼 {s['chips']['score']}、"
+                f"風險控管 {s['risk']['score']}、產業動能 {s['ai_parts'].get('industry')}")
+
+    for c, why in sorted(plan.sells.items()):
+        iid = f"I_sell_{c}"
+        inferences.append({"inf_id": iid, "premise_refs": facts.refs_for(c) or market_refs,
+                           "logic": f"{why}。{stock_logic(c)}"[:1000], "conclusion": f"{c} 全數出清",
+                           "counter_evidence": None})
+        decisions.append({"decision_id": f"D_sell_{c}", "ticker": c, "action": "SELL_ALL", "target_weight": 0.0,
+                          "inference_refs": [iid]})
+    for c, (tw, why) in sorted(plan.trims.items()):
+        iid = f"I_trim_{c}"
+        inferences.append({"inf_id": iid, "premise_refs": facts.refs_for(c) or market_refs,
+                           "logic": f"{why}。{stock_logic(c)}"[:1000], "conclusion": f"{c} 減碼至 {_pct(tw)}",
+                           "counter_evidence": None})
+        decisions.append({"decision_id": f"D_trim_{c}", "ticker": c, "action": "TRIM", "target_weight": tw,
+                          "inference_refs": [iid]})
+    roles_txt = {"trend": "趨勢股（通過買進門檻）", "fill": "補足（放寬門檻，T4／T14）", "rebound": "超跌反彈股"}
+    for c in new_codes:
+        s = st[c]
+        iid = f"I_buy_{c}"
+        role = a.roles[c]
+        extra = f"超跌反彈分數 {s['rebound']['score']:g}（{'、'.join(s['rebound']['why'])}）；" if role == "rebound" else ""
+        inferences.append({"inf_id": iid, "premise_refs": facts.refs_for(c) or market_refs,
+                           "logic": (f"{stock_logic(c)}；{extra}角色：{roles_txt.get(role, role)}；"
+                                     f"目標權重 {_pct(a.weights[c])}，不超過個股上限 {_pct(al.stock_cap(c, s, P))}"
+                                     f"（含 ATR 風險預算 0.6%）")[:1000],
+                           "conclusion": f"新建 {c} 至 {_pct(a.weights[c])}", "counter_evidence": None})
+        refs = [iid] + ([ind_inf[s["sub_industry"]]] if s["sub_industry"] in ind_inf else [])
+        decisions.append({"decision_id": f"D_buy_{c}", "ticker": c, "action": "BUY",
+                          "target_weight": a.target_weight[c], "inference_refs": refs,
+                          "risk_check": f"權重 {_pct(a.weights[c])} ≤ 上限 {_pct(al.stock_cap(c, s, P))}"})
+    decided = {x["ticker"] for x in decisions}
+    keep_list = [c for c in sorted(holdings) if c not in decided]
+    if keep_list:
+        iid = "I_keep"
+        warn = "；".join(f"{c} {w}" for c, w in plan.warnings.items())
+        inferences.append({"inf_id": iid, "premise_refs": market_refs,
+                           "logic": ("續抱規則：未觸發停損（買進價 − 2.5 × ATR 與移動停損取高者）、MOPS 重大負面、"
+                                     "個股上限與每週調整的持股維持不動，以避免不必要的交易成本（選股設計 B8、B9）"
+                                     + (f"；{warn}" if warn else ""))[:1000],
+                           "conclusion": f"{len(keep_list)} 檔續抱", "counter_evidence": None})
+        for c in keep_list:
+            o = positions.get(c) or {}
+            stop = f"，停損價 {o['stop']:.2f}" if o.get("stop") else ""
+            no_trade.append({"ticker": c, "reason_refs": [iid],
+                             "reason": f"續抱，權重 {_pct(holdings[c] * prev_close[c] / nav)}{stop}"[:300]})
+
+    mv = _market_view(scores["regime"], decisions, state, prev_close, market_refs, a.cash_target, len(a.industries))
+
+    # T 日每檔的角色（明天更新持股紀錄用）
+    roles_t = {c: a.roles.get(c, (positions.get(c) or {}).get("role", "trend")) for c in a.shares}
+    strat.setdefault("planned", {})
+    strat["planned"] = {run.trade_date.isoformat(): roles_t}
+    if save:
+        ex.save_strategy(strat)
+    notes.append(f"評分引擎：入選子產業 {len(a.industries)} 個、新買 {len(new_codes)} 檔、賣出 {len(plan.sells)} 檔、"
+                 f"減碼 {len(plan.trims)} 檔、續抱 {len(keep_list)} 檔；目標現金 {_pct(a.cash_target)}"
+                 + (f"；放寬：{'；'.join(a.steps)}" if a.steps else ""))
+    payload = facts.payload()
+    return {"agent": AGENT_NAME, "mode": "day1" if not holdings else ("weekly" if plan.weekly else "daily"),
+            "sources": payload["sources"], "observations": payload["observations"], "market_view": mv,
+            "inferences": inferences, "decisions": decisions, "no_trade_decisions": no_trade, "notes": notes,
+            "model_provider": config.FALLBACK_MODEL_PROVIDER, "model_version": config.SCORING_MODEL_VERSION}
+
+
+def decide(run, feedback: dict | None = None) -> dict:
+    """run_all 的決策來源介面。"""
+    return build(run)
