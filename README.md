@@ -62,7 +62,7 @@ AI CUP 2026 玉山人工智慧公開挑戰賽「Agent 基金經理人」參賽�
 | B13 新聞量化（103 檔） | B | `news_scoring.py`、`prompts/news.md` | ✅ 10/21（PR #17；待 LLM 額度實跑） |
 | A5' 事實層加市場、子產業與新聞事實 | A | `observations.py`、`scoring_engine.py` | 🔲 10/23 |
 | B15 ETF 投資策略說明文件 | B | `etf_doc.py`、`prompts/etf_doc.md` | ✅ 10/21（PR #17；待 LLM 額度產出，10/24 繳交） |
-| A6 LLM 敘述與否決 | A | `agent_llm.py`、`llm.py`、`prompts/` | 🔲 10/24（**M3b**） |
+| A6 LLM 敘述與否決（一次呼叫版） | A | `agent_llm.py`、`llm.py`、`prompts/dplan_narrative.md` | ✅ 10/21（待付費金鑰實跑；**M3b** 10/24）；工具版（影子模式）未做 |
 
 ### 版本
 
@@ -126,7 +126,7 @@ AI CUP 2026 玉山人工智慧公開挑戰賽「Agent 基金經理人」參賽�
 ③ ledger           DataPack → state/portfolio_{T-1}.json；斷鏈時自動補結算 （B）
 ④ features         T-1 特徵表；讀籌碼、市場層、新聞                       （B）
 ⑤ 決策來源         依 config.DECISION_SOURCES 依序嘗試：
-     llm       LLM 敘述與否決（A6，未完成前略過）
+     llm       LLM 敘述與否決（A6）：以 scoring 為底稿，只改寫文字、可否決 ≤ 3 檔新買進
      scoring   評分引擎（保底 1）：
                scoring 評分 → exits 停損與每週調整 → allocation 配置 → observations 事實
      fallback  保底 2：第一天從 103 檔等權重、現金 6%；之後全數續抱並做合規修正
@@ -214,7 +214,7 @@ AI CUP 2026 玉山人工智慧公開挑戰賽「Agent 基金經理人」參賽�
 | `observations.py` | 事實層：sources 與 observations |
 | `scoring_engine.py` | 決策來源 `scoring`：評分 → 出場 → 配置 → D-Plan 各層 |
 | `fallback_agent.py` | 決策來源 `fallback`：第一天從 103 檔等權重、之後續抱並做合規修正 |
-| `agent_llm.py`★ | 決策來源 `llm`：LLM 敘述與否決（A6） |
+| `agent_llm.py` | 決策來源 `llm`：以評分引擎為底稿，LLM 改寫敘述、否決當日新買進（A6） |
 | `llm.py` | LLM 呼叫（Gemini）；換供應商只改這裡 |
 
 **L4 換算與檢查、L5 輸出（A、B）**
@@ -417,6 +417,19 @@ cd <專案路徑>\Trading_Agent
 
 策略組的產業分類轉檔，欄位 `code,name,market,parent_industry,sub_industry`（上市 58、上櫃 45，14 個子產業），全部在官方 150 檔內。評分引擎以子產業為單位計算；保底版第一天與補買也只從這 103 檔挑（不足時才用其他標的池股票）。檔案是 UTF-8，用 Excel 直接開會顯示亂碼，請用「資料 → 從文字/CSV」匯入，且**不要用 Excel 存檔**。
 
+### LLM 敘述與否決（`params/strategy.yaml` 的 `llm`，A6）
+
+| 設定 | 意思 |
+| --- | --- |
+| `mode` | `single`（一次呼叫）／`off`（不用 LLM，直接交評分引擎版；緊急停用用這個；**10/21 合併時為 off，付費金鑰實測後改 single**）／`tools`（工具版，尚未實作，暫同 single） |
+| `shadow` | 影子模式 `off`／`tools`（工具版完成後才有作用） |
+| `veto_max` | 每天最多否決幾檔當日新買進（預設 3；只刪不加，名額依配置規則遞補） |
+| `rewrite` | LLM 改寫的範圍：`market_view`（市場判斷）、`industry`（子產業推論）、`trade`（當天買賣減碼的個股）；續抱維持程式敘述 |
+
+- 選股、權重、股數、posture、現金區間都由程式決定；LLM 只改寫文字，數字只能照抄事實或程式推論（自創的數字會被擋下、維持程式版本）。
+- 提示詞在 `prompts/dplan_narrative.md`；回覆依「模型＋提示詞全文」快取在 `data/llm_cache/`，每次的 prompt 與回覆存 `logs/llm/`。
+- LLM 呼叫失敗、逾時（`config.LLM_TIMEOUT_SEC`）或回覆無法解析 → 自動改交評分引擎版，不影響交件。
+
 ### 切換模型與 LLM 供應商
 
 - 換模型：在 `.env` 加入 `LLM_MODEL=模型名稱`，不需修改程式。
@@ -428,7 +441,7 @@ cd <專案路徑>\Trading_Agent
 ## 8. 測試
 
 ```powershell
-pytest                          # 全部（10/21 合併 PR #17 後：404 passed、6 skipped）
+pytest                          # 全部（10/21 `a/llm`：418 passed、6 skipped）
 pytest tests/test_m1.py -v      # 只跑 M1 驗證器整合檢查
 ```
 
@@ -447,6 +460,7 @@ pytest tests/test_m1.py -v      # 只跑 M1 驗證器整合檢查
 | `test_allocation.py` | 配置：第一天 24 檔與現金 6%、子產業預算上限、個股上限與溢出、放寬順序、超跌反彈 20%、續抱與補位、整張、Active Share |
 | `test_exits.py` | 出場：買進價與停損、移動停損只升不降、加碼平均成本、除權息調整、停損與預警換股、MOPS、超限減碼、每週降碼與連續 2 週、停損比例、非 103 檔出清 |
 | `test_scoring_engine.py` | 評分引擎版經過 run_all 單一出口：第一天 24 檔通過檢查、結束代碼 0、持股紀錄存檔、沒有特徵時改走保底 |
+| `test_agent_llm.py` | LLM 版（假回覆，不呼叫 API）：改寫通過單一出口、自創數字與不存在的編號被擋、否決遞補與上限、LLM 失敗或 `mode: off` 改走評分引擎、快取、退回重寫的提示 |
 | `test_run_all.py` | **M2**：第一天與第二天端到端；決策來源清單與退回重寫；DataPack 未就緒、帳務失敗與沿用、帳務斷鏈自動補結算；收盤價來源順序；清晨重算；開賽第一天全現金；時段保護（結束代碼 3） |
 | `test_features.py`、`test_chips.py`、`test_market.py`、`test_news_collect.py` | B 的特徵、籌碼、市場層、新聞收集 |
 | `test_active_share.py`、`test_notify_backup.py` | Active Share、通知與備份 |
@@ -527,7 +541,7 @@ $env:RELEASE_CHECK = "1"; pytest tests/test_release_ready.py -v; Remove-Item Env
 | 保底版現金宣告 | `config.DEFAULT_CASH_RANGE` | `(0.02, 0.15)`，只剩保底版用；評分引擎版用試算值 ±1% | 視需要 | A |
 | 事實層候選股 | `observations.default_candidates` | 標的池前 40 檔（只剩保底版用） | A5' | A |
 | ETF 主題與因子 | B15、A6 prompt | AI 供應鏈子產業動能輪動（說明文件方向待問卷 S2） | 策略組回覆 S2 後 | B、A |
-| LLM 模型版本 | `.env` 的 `LLM_MODEL`、`llm.py` | `gemini-3.6-flash`（目前金鑰） | 取得 Google Cloud 額度後切換並固定版本名稱（A6 前） | A |
+| LLM 金鑰與模型版本 | `.env` 的 `GEMINI_API_KEY`、`LLM_MODEL`、`llm.py` | `gemini-3.6-flash`（免費金鑰，10/21 已 429） | 官方 Google Cloud 額度領不到（課程過期）→ 正式電腦改用付費金鑰並設預算上限（10/21 Kirito 決定）；開賽前固定版本名稱 | A |
 | Active Share 權重口徑 | `config.ACTIVE_SHARE_RENORMALIZE` | `False`（占淨值權重，較嚴） | 官方回覆後 | B |
 | 帳務核對容差 | `config.RECONCILE_CASH_TOL` | 1,000 元 | 官方回覆費用是否取整後收緊 | B |
 | 股數公式算法 | `derive_orders.target_shares` | 照官方字面公式（浮點數） | 官方回覆後 | B |

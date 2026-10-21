@@ -69,6 +69,10 @@ MAX_NO_TRADE_DECISIONS = 30
 MAX_ORDERS = 60
 
 LLM_MAX_REWRITES = 2              # 驗證不通過時，附錯誤訊息退回 LLM 重寫的次數上限
+LLM_PROMPT_PATH = "prompts/dplan_narrative.md"   # A6 敘述與否決的提示詞（改 prompt = 改版，走 PR）
+LLM_CACHE_DIR = "data/llm_cache"  # A6：依「模型＋提示詞全文」雜湊的回覆快取（抽檢重跑得到同一份輸出）
+LLM_LOG_DIR = "logs/llm"          # A6：每次的 prompt、回覆、模型版本、token 數（審查證據）
+LLM_TIMEOUT_SEC = 180             # A6：單次 LLM 呼叫上限（逾時改走評分引擎；最多重寫 2 次 → 最壞約 9 分鐘）
 
 # 本隊自訂的安全緩衝（非官方規則，可調）：宣告與下單時離 0% / 25% 留點距離，
 # 因為實際以當日均價成交，現金比會和用前日收盤價試算的結果略有偏移。

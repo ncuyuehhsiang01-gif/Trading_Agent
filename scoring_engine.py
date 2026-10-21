@@ -103,10 +103,17 @@ def _market_view(regime: dict, decisions: list[dict], state: dict, prev_close: d
 
 
 def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None = None,
-          save: bool = True) -> dict:
-    """依 run（run_all.DailyRun）產生共同格式。測試可傳入 scores、P、etf_holdings。"""
+          save: bool = True, exclude: set[str] | None = None) -> dict:
+    """依 run（run_all.DailyRun）產生共同格式。測試可傳入 scores、P、etf_holdings。
+
+    - exclude：當日不買進的代號（A6 LLM 否決；只影響新買進，名額由配置規則遞補）
+    - save=False：不存 state/scores_<d>.json 與 state/strategy_<d>.json；要存時呼叫 save_artifacts(結果)
+    回傳值另含 "_scores"、"_strategy"、"_scores_computed"（給 A6 重跑與存檔用，run_all 不讀）。
+    """
     P = P or scoring.load_params()
     d = run.prev_date
+    veto = {str(c) for c in (exclude or ())}
+    computed = scores is None
     if scores is None:
         if not run.features_path or not Path(run.features_path).exists():
             raise _unavailable(f"沒有 {d} 的特徵表（評分引擎需要 T-1 的特徵）")
@@ -148,7 +155,7 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
         industries = [s for s in strat["weekly"]["selected"] if s not in plan.demoted]
     # 超過 30 檔（T12）：先把降碼子產業中 AIMomentumScore 最低的續抱股改為賣出（只賣到不超過為止）
     if holdings:
-        prelim = al.pick(scores, P, plan.keep, set(plan.sells), fixed=industries,
+        prelim = al.pick(scores, P, plan.keep, set(plan.sells) | veto, fixed=industries,
                          kept_roles={c: (positions.get(c) or {}).get("role", "trend") for c in plan.keep})[0]
         n_new = sum(len(v["trend"]) + (1 if v.get("rebound") else 0) for v in prelim)
         over = len(plan.keep) + n_new - P.strategy["holdings"]["total_max"]
@@ -161,7 +168,7 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
     kept_roles = {c: (positions.get(c) or {}).get("role", "trend") for c in plan.keep}
     try:
         a = al.allocate(scores, state, prev_close, P, keep=plan.keep if holdings else None,
-                        exclude=set(plan.sells), etf_holdings=etf_holdings, industries=industries,
+                        exclude=set(plan.sells) | veto, etf_holdings=etf_holdings, industries=industries,
                         kept_roles=kept_roles, trim_to={c: tw for c, (tw, _) in plan.trims.items()})
     except al.InsufficientCandidates as e:
         raise _unavailable(f"配置失敗：{e}")
@@ -169,6 +176,8 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
         strat["weekly"] = {"date": d.isoformat(), "selected": [v["sub_industry"] for v in a.industries],
                            "out_weeks": {}, "week_stops": {}}
     notes += a.notes + plan.notes
+    if veto:
+        notes.append(f"當日不買進（LLM 否決）：{'、'.join(sorted(veto))}；名額依配置規則遞補")
 
     # ---- 事實層 ----
     new_codes = [c for c in a.shares if c not in holdings]
@@ -282,9 +291,25 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
     return {"agent": AGENT_NAME, "mode": "day1" if not holdings else ("weekly" if plan.weekly else "daily"),
             "sources": payload["sources"], "observations": payload["observations"], "market_view": mv,
             "inferences": inferences, "decisions": decisions, "no_trade_decisions": no_trade, "notes": notes,
-            "model_provider": config.FALLBACK_MODEL_PROVIDER, "model_version": config.SCORING_MODEL_VERSION}
+            "model_provider": config.FALLBACK_MODEL_PROVIDER, "model_version": config.SCORING_MODEL_VERSION,
+            "_scores": scores, "_strategy": strat, "_scores_computed": computed}
+
+
+def save_artifacts(plan: dict) -> None:
+    """存 build(save=False) 的分數與持股紀錄（A6 採用最後版本後才存），並拿掉內部欄位。"""
+    if plan.get("_scores_computed") and plan.get("_scores") is not None:
+        scoring.save_scores(plan["_scores"])
+    if plan.get("_strategy") is not None:
+        ex.save_strategy(plan["_strategy"])
+    strip_private(plan)
+
+
+def strip_private(plan: dict) -> dict:
+    for k in [k for k in plan if k.startswith("_")]:
+        plan.pop(k)
+    return plan
 
 
 def decide(run, feedback: dict | None = None) -> dict:
     """run_all 的決策來源介面。"""
-    return build(run)
+    return strip_private(build(run))
