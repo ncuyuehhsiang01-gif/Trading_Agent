@@ -48,7 +48,8 @@ AI CUP 2026 玉山人工智慧公開挑戰賽「Agent 基金經理人」參賽�
 | B8 排程、通知、備份 | B | `scripts/`、`notify.py`、`backup.py` | ✅ 10/19 |
 | B9 籌碼、B11 市場層 | B | `chips.py`、`market.py` | ✅ 10/18 |
 | A8 評分引擎（技術、籌碼、風險、超跌反彈、篩選、產業動能、AIMomentumScore） | A | `scoring.py`、`params/` | ✅ 10/21（跳空風險與 N5 量比待 P-A17 新欄位） |
-| A9–A10 配置、出場 | A | `allocation.py`、`exits.py` | 🔲（**M3a** 10/22） |
+| A9 配置（子產業、個股、現金、上限與溢出、整張、Active Share、T14 補足） | A | `allocation.py` | ✅ 10/21（待接 run_all 與 B14 `strategy_check`） |
+| A10 出場與週調整 | A | `exits.py` | 🔲（**M3a** 10/22） |
 | A11 新聞量化 | A | `news_score.py` | 🔲 |
 | A6 LLM 敘述與否決 | A | `agent_llm.py`（原 `step2_agent.py`）、`llm.py` | 🔲（**M3b** 10/24） |
 | A7 ETF 說明文件 | A | `etf_doc.py` | 🔲 |
@@ -153,6 +154,7 @@ Trading_Agent/
 ├── run_all.py              # A4 每日一鍵執行（決策來源清單、提交紀錄、清晨重算）
 ├── observations.py         # A5 事實層：價格、持股、官方價量、技術指標 → sources 與 observations
 ├── scoring.py              # A8 評分引擎：技術、籌碼、風險、超跌反彈、篩選、產業動能、AIMomentumScore
+├── allocation.py           # A9 配置：入選子產業與個股、目標現金、權重、上限與溢出、整張、Active Share
 ├── params/                 # 策略規則（規則即資料；改這裡就改變選股，開賽後修改屬改版）
 │   ├── strategy.yaml       #   權重、門檻、檔數、現金、出場、新聞模式、regime
 │   ├── technical_rules.yaml#   N5 技術面 8 因子級距、ADX、量價品質、過熱扣分
@@ -266,6 +268,7 @@ cd <專案路徑>\Trading_Agent
 | 0 | 主要決策來源（LLM 或評分引擎）的 D-Plan 通過檢查並存檔 |
 | 2 | 改交保底版 D-Plan |
 | 1 | 沒有產出 D-Plan（看 `logs/run_history.csv` 的 notes） |
+| 3 | 時段不對、這次不執行（例：清晨排程錯過 08:55 才補跑，T-1 還沒收盤）；當天的 D-Plan 由晚上版產出 |
 
 清晨重算：用新的官方收盤價重新換算昨晚 D-Plan 的股數，相同就保留原檔；不同就同檔名重新產出，**需要重新上傳**。
 提交步驟尚未自動化（待官方確認提交方式），由輪值人在收件時間內上傳。
@@ -333,6 +336,7 @@ pytest tests/test_m1.py -v      # 只跑 M1 驗證器整合檢查
 | `test_ledger.py` | DataPack → 帳務狀態、自算帳務與核對、超限天數、連續 3 天記帳 |
 | `test_fallback_agent.py` | 保底 Agent：第一天從 103 檔等權重、現金 6%、Active Share 預檢替換、續抱、超限減碼、檔數不足補買、現金過高加碼，全部通過完整檢查 |
 | `test_observations.py` | 事實層：每檔持股都有事實、N/A 不寫入、名額與保留、來源對應、組成 D-Plan 0 錯誤 |
+| `test_allocation.py` | 配置：第一天 24 檔與現金 6%、子產業預算上限、個股上限與溢出、放寬順序（T4、T14）、超跌反彈 20%、續抱與補位、整張、Active Share |
 | `test_scoring.py` | 評分引擎：級距邊界、各因子手算、過熱上限、籌碼 N/A 規則（G8）、超跌反彈、篩選、regime、產業排名與入選 |
 | `test_run_all.py` | **M2**：第一天與第二天端到端；決策來源清單與退回重寫；DataPack 未就緒、帳務失敗與沿用、帳務斷鏈自動補結算；收盤價來源順序；清晨重算（含非官方價格改用官方重產） |
 | `test_features.py`、`test_chips.py`、`test_market.py`、`test_news_collect.py` | B 的特徵、籌碼、市場層、新聞收集 |

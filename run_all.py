@@ -58,7 +58,7 @@ from dplan_builder import build_dplan, dplan_filename, get_code_version, make_ag
 from dplan_check import check_dplan
 
 ROOT = Path(__file__).resolve().parent
-EXIT_PRIMARY, EXIT_NONE, EXIT_FALLBACK = 0, 1, 2
+EXIT_PRIMARY, EXIT_NONE, EXIT_FALLBACK, EXIT_SKIPPED = 0, 1, 2, 3
 FALLBACK = "fallback"
 
 HISTORY_FIELDS = ["run_at", "phase", "trade_date", "prev_date", "code_version", "collect", "settle",
@@ -674,6 +674,14 @@ def run_daily(now: datetime | None = None, phase: str | None = None, offline: bo
     print(f"=== run_all {run.phase}：T = {t}，T-1 = {run.prev_date}（{run.started_at:%Y-%m-%d %H:%M}）===")
     if code_version == "unknown" or code_version.endswith("-dirty"):
         run.note(f"程式版本 {code_version}：有未 commit 的修改或讀不到 git（比賽期間正式電腦不可如此）")
+    if run.prev_date == cur.date() and (cur.hour, cur.minute) < _hhmm(config.RUN_NOT_BEFORE_CLOSE):
+        # 例：清晨排程錯過 08:55 才補跑 → T 變成明天、T-1 是還沒收盤的今天，資料都還沒有
+        run.note(f"T-1（{run.prev_date}）就是今天，但現在 {cur:%H:%M} 早於 {config.RUN_NOT_BEFORE_CLOSE}（尚未收盤、"
+                 f"資料未出），不執行；{t} 的 D-Plan 由今晚的晚上版產出")
+        result = Result(EXIT_SKIPPED, run=run)
+        record_history(run, result, code_version)
+        _print_result(run, result)
+        return result
     open_at, close_at = tc.submission_window(t)
     if run.started_at < open_at:
         run.note(f"目前尚未開始收件（{open_at:%m/%d %H:%M} 開始）；檔案會先產出")
@@ -732,6 +740,8 @@ def _print_result(run: DailyRun, result: Result) -> None:
         n = len((result.dplan or {}).get("orders") or [])
         label = "保底版" if result.kind == FALLBACK else result.kind
         print(f"✓ 已產出 {label} D-Plan：{_rel(result.file)}（委託 {n} 筆）")
+    elif result.exit_code == EXIT_SKIPPED:
+        print("— 時段不對，這次不執行（見上方說明）")
     else:
         print("✗ 沒有產出 D-Plan，請檢查上方訊息與 logs/run_history.csv")
     print(f"結束代碼：{result.exit_code}")

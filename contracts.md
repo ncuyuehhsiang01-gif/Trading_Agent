@@ -342,6 +342,7 @@ python run_all.py [--phase evening|morning] [--now YYYY-MM-DDTHH:MM] [--no-submi
 | 0 | 主要決策來源（LLM 或評分引擎）的 D-Plan 通過檢查並存檔 |
 | 2 | 改交保底版 D-Plan |
 | 1 | 沒有產出 D-Plan |
+| 3 | 時段不對、這次不執行：T-1 就是今天且早於 `config.RUN_NOT_BEFORE_CLOSE`（14:30）（例：清晨排程錯過 08:55 才補跑）；只寫 run_history，不產出 |
 
 - `--phase` 不指定時，`config.MORNING_BEFORE`（12:00）以前為 morning，否則為 evening。T 一律由 `trade_calendar.next_trade_date(now)` 決定。
 - `--now` 用於以過去日期模擬（M2）；`--no-submit` 只產出不提交（提交步驟尚未實作，目前都只產出）；
@@ -349,7 +350,7 @@ python run_all.py [--phase evening|morning] [--now YYYY-MM-DDTHH:MM] [--no-submi
 - morning：重新收集 T-1 官方價量並結算，用新價格換算昨晚 D-Plan 的股數；相同 → 保留原檔（不新增 ⑤）；
   不同 → 同檔名重新產出並新增 ⑤ 一列（需要重繳）；昨晚的檔案不存在或不再通過檢查 → 重新跑決策來源。
 - 每次執行在 `logs/run_history.csv` 附加一列（步驟結果、狀態來源、價格來源、決策來源嘗試紀錄、結束代碼、notes）。
-- B8 排程：晚上 19:30 後與清晨各執行一次；結束代碼 2 發警告通知、1 發緊急通知。
+- B8 排程：晚上 19:30 後與清晨各執行一次；結束代碼 2 發警告通知、1 發緊急通知、3 發一般通知（A-N34，10/21 新增）。
 
 ---
 
