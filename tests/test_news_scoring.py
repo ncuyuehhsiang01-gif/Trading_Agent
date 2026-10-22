@@ -230,3 +230,17 @@ def test_busy_503_waits_and_retries(env):
     busy_once.model_version = "fake-1"
     res = ns.build(D, llm=busy_once, now=NOW, params=PRM)
     assert res["ok"] and calls["n"] == 3
+
+
+def test_failed_run_keeps_earlier_scores(env):
+    """同一天先前已評分成功，之後的執行全部失敗（例：換模型 404）→ 保留先前的 csv 與 meta。"""
+    ns.build(D, llm=FakeLLM(), now=NOW, params=PRM)
+    out = env / "news_scores"
+    before = (out / f"{D}.csv").read_text(encoding="utf-8")
+    bad = FakeLLM(fail=True)
+    bad.model_version = "other-model"          # 換模型 → 快取對不上 → 全部要重評 → 全部失敗
+    res = ns.build(D, llm=bad, now=NOW, params=PRM)
+    assert not res["ok"] and any("保留同一天先前的分數" in n for n in res["notes"])
+    assert (out / f"{D}.csv").read_text(encoding="utf-8") == before
+    assert json.loads((out / f"{D}.meta.json").read_text(encoding="utf-8"))["status"] == "ok"
+    assert (out / f"{D}.failed.meta.json").exists()

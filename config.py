@@ -219,6 +219,7 @@ ETF_DOC_NAME_MAX = 20
 ETF_DOC_THEME_MAX = 50
 ETF_DOC_PHILOSOPHY_RANGE = (100, 300)
 ETF_DOC_MAX_TRIES = 3
+ETF_DOC_TEMPLATE = "templates/etf_doc_template.docx"   # 官方範本原檔（玉山 AI 競技場參考文件下載專區），不要修改
 ETF_DOC_FORBIDDEN = ("基本面", "估值", "本益比", "融資", "融券", "EPS", "ROE", "毛利率")   # 開賽版沒有的因子，不可宣告
 
 # ----- B7 新聞（P-A10）-----

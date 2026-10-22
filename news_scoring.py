@@ -506,10 +506,22 @@ def build(d: date | None = None, llm=None, now: datetime | None = None, params: 
     if events and failed_events and len(failed_events) == len(events) - skipped:
         meta["status"] = "failed"
         meta["seconds"] = round((finished - started).total_seconds(), 1)
+        old_csv, old_meta = out_dir / f"{d}.csv", None
+        if meta_path.exists():
+            try:
+                old_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                old_meta = None
+        if old_csv.exists() and old_meta and old_meta.get("status") in ("ok", "partial"):
+            # 同一天先前已有成功或部分成功的分數（例：換模型測試、額度用完）→ 保留舊結果，失敗紀錄另存
+            fail_path = out_dir / f"{d}.failed.meta.json"
+            fail_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+            notes.append(f"{len(events)} 個事件全部評分失敗 → 保留同一天先前的分數（{old_meta.get('status')}），"
+                         f"失敗紀錄在 {fail_path.name}")
+            return {"ok": False, "missing": [], "files": [str(old_csv), str(fail_path)], "notes": notes, "n_total": 0}
         meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-        old = out_dir / f"{d}.csv"
-        if old.exists():
-            old.unlink()          # 避免 A 讀到同一天較早、不完整的分數
+        if old_csv.exists():
+            old_csv.unlink()      # 舊檔不是完成的結果 → 刪掉，避免 A 讀到
         notes.append(f"{len(events)} 個事件全部評分失敗 → 只寫 meta（status = failed），A 端新聞權重 0")
         return {"ok": False, "missing": sorted(codes103), "files": [str(meta_path)], "notes": notes, "n_total": 0}
     if failed_events:

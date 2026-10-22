@@ -55,3 +55,24 @@ def test_fill_official_template(tmp_path):
 def test_all_tries_fail():
     with pytest.raises(RuntimeError):
         ed.generate(ask=lambda p: "不是 JSON", model_version="x")
+
+
+def test_official_template_output_matches_format(tmp_path, monkeypatch):
+    """填進官方範本：表格三列、左欄文字不變、沒有多出其他段落（10/22 修正：之前多了兩行字）。"""
+    from pathlib import Path
+    from docx import Document
+    root = Path(ed.__file__).resolve().parent
+    tpl = root / config.ETF_DOC_TEMPLATE
+    assert tpl.exists()
+    monkeypatch.setattr(config, "OUTPUT_DIR", str(tmp_path / "output"))
+    monkeypatch.setattr(ed, "_p", lambda rel: (root / rel) if str(rel).startswith("templates") else tmp_path / rel)
+    res = ed.run(ask=lambda p: json.dumps(GOOD, ensure_ascii=False), model_version="fake-1")
+    assert res["template_used"]
+    out, orig = Document(res["file"]), Document(str(tpl))
+    assert [p.text for p in out.paragraphs if p.text.strip()] == [p.text for p in orig.paragraphs if p.text.strip()]
+    rows = [[c.text for c in r.cells] for r in out.tables[0].rows]
+    assert [r[0] for r in rows] == [r.cells[0].text for r in orig.tables[0].rows]
+    assert [r[-1] for r in rows] == [GOOD["name"], GOOD["theme"], GOOD["philosophy"]]
+    # --from-log：不呼叫 LLM，用剛剛的紀錄重寫
+    res2 = ed.run(ask=lambda p: (_ for _ in ()).throw(AssertionError("不應呼叫 LLM")), from_log=True)
+    assert [r.cells[-1].text for r in Document(res2["file"]).tables[0].rows][0] == GOOD["name"]
