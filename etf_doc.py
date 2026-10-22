@@ -4,7 +4,7 @@
     ETF 名稱    20 字內、只用中文或英文、開頭須為「主動」
     投資主題    50 字內
     投資理念    100～300 字
-內容由 AI Agent（llm.ask_llm，A 維護）依 prompts/etf_doc.md 產生；程式檢查字數與開頭，不符就把錯誤訊息附在
+內容由 AI Agent（llm.ask，A 維護）依 prompts/etf_doc.md 產生；程式檢查字數與開頭，不符就把錯誤訊息附在
 prompt 後重產（最多 config.ETF_DOC_MAX_TRIES 次）。人工只能審閱，不直接改字：要改就改 prompt 重產並重新 commit。
 
 輸出：
@@ -72,7 +72,12 @@ def generate(ask=None, model_version: str | None = None, max_tries: int | None =
     """呼叫 LLM 產生內容並檢查，回傳 (內容, 每次嘗試的紀錄, model_version)。全部不通過時 raise。"""
     if ask is None:
         import llm
-        ask, model_version = llm.ask_llm, getattr(llm, "MODEL", "unknown")
+        model_version = getattr(llm, "MODEL", "unknown")
+        if hasattr(llm, "ask"):                       # A-N36：固定 temperature 0、有逾時
+            def ask(prompt):
+                return llm.ask(prompt, temperature=0.0, seed=0, json_mode=True, timeout_sec=120).text
+        else:
+            ask = llm.ask_llm
     template = (ROOT / "prompts" / "etf_doc.md").read_text(encoding="utf-8")
     tries, feedback = [], ""
     for i in range(max_tries or config.ETF_DOC_MAX_TRIES):

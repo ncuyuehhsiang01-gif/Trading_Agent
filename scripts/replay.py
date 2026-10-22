@@ -17,6 +17,9 @@ D = 要重播的收盤日（T-1）；run_all 會產出 T = D 的下一個交易�
     python scripts\\replay.py 2026-10-16 2026-10-19 2026-10-20
     python scripts\\replay.py --prepare 2026-10-16             副本裡先補算缺的特徵／市場層（需要網路）
     python scripts\\replay.py --keep ...                       保留暫存副本（預設跑完刪除）
+    python scripts\\replay.py --chain --prepare 2026-10-19 2026-10-20 2026-10-21
+                                                             連續重播：同一個副本依日期順序跑，前一天的 D-Plan 會被下一天
+                                                             自算結算接續（開發資料夾沒有 state/ 時自動使用）
 """
 from __future__ import annotations
 
@@ -87,7 +90,7 @@ def make_copy(d: date, keep: bool) -> Path:
 def prepare(repo: Path, d: date) -> list[str]:
     """副本裡補算缺的特徵、市場層（需要網路）。"""
     notes = []
-    for script, what in (("market.py", "市場層"), ("features.py", "特徵")):
+    for script, what in (("market.py", "市場層"), ("chips.py", "籌碼"), ("features.py", "特徵")):
         r = subprocess.run([sys.executable, script, "--date", d.isoformat()], cwd=repo, capture_output=True,
                            text=True, encoding="utf-8", errors="replace", timeout=900)
         notes.append(f"{what}補算結束代碼 {r.returncode}")
@@ -136,42 +139,74 @@ def metrics(repo: Path, d: date, dplan_file: str) -> dict:
 
 
 def replay_one(d: date, keep: bool = False, do_prepare: bool = False) -> dict:
-    row = {"date": d.isoformat()}
     repo = make_copy(d, keep)
-    notes = []
     try:
-        if do_prepare:
-            notes += prepare(repo, d)
-        miss = data_ready(repo, d)
-        if miss:
-            notes.append(f"缺 {'、'.join(miss)}")
-        t0 = time.time()
-        cmd = [sys.executable, "run_all.py", "--phase", "evening", "--now", f"{d}T19:40", "--offline", "--no-submit"]
-        r = subprocess.run(cmd, cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1800)
-        row["exit_code"] = r.returncode
-        row["seconds"] = round(time.time() - t0, 1)
-        hist = repo / "logs" / "run_history.csv"
-        last = {}
-        if hist.exists():
-            with open(hist, encoding="utf-8-sig", newline="") as f:
-                rows = list(csv.DictReader(f))
-            last = rows[-1] if rows else {}
-        row.update(trade_date=last.get("trade_date", ""), kind=last.get("kind", ""),
-                   n_errors=last.get("n_errors", ""), file=last.get("file", ""))
-        if last.get("notes"):
-            notes.append(last["notes"][:300])
-        errs = [ln.strip() for ln in (r.stdout + r.stderr).splitlines() if "錯誤" in ln or "Error" in ln or "Traceback" in ln]
-        row["errors"] = " | ".join(errs[:5])[:500]
-        m = metrics(repo, d, row["file"])
-        notes += [m.pop("notes")] if "notes" in m else []
-        row.update(m)
+        row = run_in(repo, d, do_prepare)
         if keep:
-            notes.append(f"副本保留在 {repo}")
+            row["notes"] = "；".join(x for x in (row.get("notes"), f"副本保留在 {repo}") if x)
     finally:
         if not keep:
             shutil.rmtree(repo.parent, ignore_errors=True)
+    return row
+
+
+def replay_chain(dates: list[date], keep: bool = False, do_prepare: bool = False) -> list[dict]:
+    """同一個副本依日期順序重播：前一天產出的 D-Plan 由下一天的 run_all 自算結算接續。"""
+    dates = sorted(dates)
+    repo = make_copy(dates[0], keep)
+    rows = []
+    try:
+        for d in dates:
+            print(f"重播 {d}（T-1，連續）…", flush=True)
+            row = run_in(repo, d, do_prepare)
+            rows.append(row)
+            _print_row(row)
+        if keep and rows:
+            rows[-1]["notes"] = "；".join(x for x in (rows[-1].get("notes"), f"副本保留在 {repo}") if x)
+    finally:
+        if not keep:
+            shutil.rmtree(repo.parent, ignore_errors=True)
+    return rows
+
+
+def run_in(repo: Path, d: date, do_prepare: bool = False) -> dict:
+    row = {"date": d.isoformat()}
+    notes = []
+    if do_prepare:
+        notes += prepare(repo, d)
+    miss = data_ready(repo, d)
+    if miss:
+        notes.append(f"缺 {'、'.join(miss)}")
+    t0 = time.time()
+    cmd = [sys.executable, "run_all.py", "--phase", "evening", "--now", f"{d}T19:40", "--offline", "--no-submit"]
+    r = subprocess.run(cmd, cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1800)
+    row["exit_code"] = r.returncode
+    row["seconds"] = round(time.time() - t0, 1)
+    hist = repo / "logs" / "run_history.csv"
+    last = {}
+    if hist.exists():
+        with open(hist, encoding="utf-8-sig", newline="") as f:
+            rows = list(csv.DictReader(f))
+        last = rows[-1] if rows else {}
+    row.update(trade_date=last.get("trade_date", ""), kind=last.get("kind", ""),
+               n_errors=last.get("n_errors", ""), file=last.get("file", ""))
+    if last.get("notes"):
+        notes.append(last["notes"][:300])
+    errs = [ln.strip() for ln in (r.stdout + r.stderr).splitlines() if "錯誤" in ln or "Error" in ln or "Traceback" in ln]
+    row["errors"] = " | ".join(errs[:5])[:500]
+    m = metrics(repo, d, row["file"])
+    notes += [m.pop("notes")] if "notes" in m else []
+    row.update(m)
     row["notes"] = "；".join(n for n in notes if n)
     return row
+
+
+def _print_row(row: dict) -> None:
+    print(f"  結束代碼 {row.get('exit_code')}、來源 {row.get('kind') or '—'}、錯誤 {row.get('n_errors') or 0}、"
+          f"持股 {row.get('n_holdings', '—')}、現金 {row.get('cash_pct', '—')}、最大個股 {row.get('max_stock', '—')}、"
+          f"最大子產業 {row.get('max_industry', '—')}、Active Share {row.get('active_share_min', '—')}", flush=True)
+    if row.get("notes"):
+        print(f"  備註：{row['notes'][:300]}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -182,7 +217,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="M3a 歷史日期重播（B16）")
     ap.add_argument("dates", nargs="*", help="要重播的收盤日 YYYY-MM-DD（T-1）；省略 = 最近 3 個資料齊全的交易日")
     ap.add_argument("--keep", action="store_true", help="保留暫存副本")
-    ap.add_argument("--prepare", action="store_true", help="副本裡先補算缺的市場層與特徵（需要網路）")
+    ap.add_argument("--prepare", action="store_true", help="副本裡先補算市場層、籌碼與特徵（需要網路）")
+    ap.add_argument("--chain", action="store_true", help="同一個副本依日期順序連續重播（沒有 state/ 時自動使用）")
     args = ap.parse_args(argv)
     if "prod" in ROOT.name.lower():
         print(f"✗ 這是正式資料夾（{ROOT}），請在開發資料夾執行重播。")
@@ -193,16 +229,18 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     out = ROOT / "logs" / f"replay_{datetime.now():%Y%m%d_%H%M%S}.csv"
     out.parent.mkdir(parents=True, exist_ok=True)
+    chain = args.chain or not any((ROOT / "state").glob("portfolio_*.json"))
+    if chain and not args.chain:
+        print("開發資料夾沒有 state/ 帳務 → 改用連續重播（第一天全現金建倉，之後每天接續）")
     rows = []
-    for d in dates:
-        print(f"重播 {d}（T-1）…", flush=True)
-        row = replay_one(d, keep=args.keep, do_prepare=args.prepare)
-        rows.append(row)
-        print(f"  結束代碼 {row.get('exit_code')}、來源 {row.get('kind') or '—'}、錯誤 {row.get('n_errors') or 0}、"
-              f"持股 {row.get('n_holdings', '—')}、現金 {row.get('cash_pct', '—')}、最大個股 {row.get('max_stock', '—')}、"
-              f"最大子產業 {row.get('max_industry', '—')}、Active Share {row.get('active_share_min', '—')}", flush=True)
-        if row.get("notes"):
-            print(f"  備註：{row['notes'][:300]}")
+    if chain:
+        rows = replay_chain(dates, keep=args.keep, do_prepare=args.prepare)
+    else:
+        for d in dates:
+            print(f"重播 {d}（T-1）…", flush=True)
+            row = replay_one(d, keep=args.keep, do_prepare=args.prepare)
+            rows.append(row)
+            _print_row(row)
     with open(out, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.DictWriter(f, fieldnames=COLUMNS)
         w.writeheader()

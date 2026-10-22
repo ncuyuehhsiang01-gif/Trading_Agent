@@ -206,10 +206,11 @@ NEWS_LLM_KEYWORDS = ("AI", "人工智慧", "半導體", "晶片", "晶圓", "IC"
                      "記憶體", "DRAM", "PCB", "載板", "散熱", "封裝", "封測", "CoWoS", "先進製程", "資料中心", "電源",
                      "光通訊", "矽光子", "網通", "交換器", "供應鏈", "電子")
 NEWS_LLM_RETRIES = 1              # 每批失敗重試次數
+NEWS_LLM_TIMEOUT_SEC = 120        # 每次 LLM 呼叫的上限（llm.ask）；逾時算失敗、重試一次
 NEWS_H1_PER_ARTICLE = 20          # H1 = min(100, 48 小時內篇數 × 20)（5 篇 = 100）
 NEWS_H3_PER_SOURCE = 25           # H3 = min(100, 不同來源數 × 25)（4 個來源 = 100）
 NEWS_H4_DAYS = 5                  # H4 = 近 5 天中有新聞的天數 ÷ 5 × 100
-NEWS_CHARS_PER_TOKEN = 2          # llm.ask_llm 不回傳 token 數，meta 以字數 ÷ 2 估算（tokens_estimated = true）
+NEWS_CHARS_PER_TOKEN = 2          # llm.ask 沒有回傳 token 數時（或測試），meta 以字數 ÷ 2 估算（tokens_estimated = true）
 
 # ----- B15 ETF 說明文件（官方範本：名稱 20 字內以「主動」開頭、主題 50 字內、理念 100～300 字）-----
 ETF_DOC_NAME_MAX = 20
