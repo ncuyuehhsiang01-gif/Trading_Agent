@@ -301,6 +301,12 @@ def is_quota_error(e: Exception) -> bool:
     return "429" in t or "RESOURCE_EXHAUSTED" in t or "quota" in t.lower()
 
 
+def is_transient_error(e: Exception) -> bool:
+    """模型暫時忙碌或逾時（503 UNAVAILABLE、500、逾時）：等一下再試通常會好。"""
+    t = str(e)
+    return any(k in t for k in ("503", "UNAVAILABLE", "500", "INTERNAL", "timed out", "Timeout", "timeout", "DEADLINE"))
+
+
 def needs_llm(ev: dict, codes103: set[str], keywords: tuple[str, ...]) -> bool:
     """額度有限時只送「有 103 檔代號」或「標題含產業關鍵字」的事件（config.NEWS_LLM_FILTER）。"""
     if set(ev["codes_hint"]) & codes103:
@@ -443,6 +449,7 @@ def build(d: date | None = None, llm=None, now: datetime | None = None, params: 
     n_calls, in_chars, out_chars, failed_events = 0, 0, 0, []
     batch_size = config.NEWS_LLM_BATCH
     quota_stop, quota_waited, last_call = False, False, 0.0
+    transient_left = config.NEWS_LLM_BUSY_RETRIES          # 整次執行最多因 503 額外等幾次
     sleep = time.sleep if now is None else (lambda s: None)       # 測試（傳入 now）時不等待
     for i in range(0, len(todo), batch_size):
         batch = todo[i:i + batch_size]
@@ -474,8 +481,12 @@ def build(d: date | None = None, llm=None, now: datetime | None = None, params: 
                     quota_stop = True                         # 再遇到就停止，剩下的事件留給下次（快取會保留已評分的）
                     notes.append("LLM 額度用完（429 RESOURCE_EXHAUSTED），本次停止評分；已評分的存在快取，下次只評剩下的")
                     break
-                attempt += 1                                  # API 錯誤、JSON 錯誤重試一次
-                notes.append(f"LLM 第 {attempt} 次失敗（{len(batch)} 個事件）：{str(e)[:200]}")
+                attempt += 1
+                notes.append(f"LLM 第 {attempt} 次失敗（{len(batch)} 個事件）：{str(e)[:120]}")
+                if is_transient_error(e) and transient_left > 0:  # 503 模型忙碌：等久一點再試，不算重試次數
+                    transient_left -= 1
+                    attempt -= 1
+                    sleep(config.NEWS_LLM_BUSY_WAIT_SEC)
         for ev in batch:
             if got is not None and ev["event_id"] in got:
                 results[ev["event_id"]] = got[ev["event_id"]]

@@ -214,3 +214,19 @@ def test_uses_llm_ask_with_real_tokens(env, monkeypatch):
     meta = json.loads((env / "news_scores" / f"{D}.meta.json").read_text(encoding="utf-8"))
     assert meta["tokens_estimated"] is False and meta["input_tokens"] == 1000 * len(calls)
     assert meta["model_version"] == "gemini-test" and meta["seconds"] is not None
+
+
+def test_busy_503_waits_and_retries(env):
+    """503 模型忙碌：等一下再試同一批，成功就不算失敗。"""
+    good = FakeLLM()
+    calls = {"n": 0}
+
+    def busy_once(prompt):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            raise RuntimeError("503 UNAVAILABLE. This model is currently experiencing high demand.")
+        return good(prompt)
+
+    busy_once.model_version = "fake-1"
+    res = ns.build(D, llm=busy_once, now=NOW, params=PRM)
+    assert res["ok"] and calls["n"] == 3
