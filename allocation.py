@@ -1,22 +1,26 @@
-"""A9：配置（選股設計 v2.1 B5–B7、問卷 T2、T4、T11、T14 暫定）。
+"""A9'：配置（選股設計 v2.3 B5–B7；問卷 v3 U2–U17）。
 
 輸入 A8 的分數（scoring.score_day 的結果）與帳務 ③，決定：
-1. 主力子產業（前 6 名；不足時依 T4／T14 的順序放寬）
-2. 每個子產業的趨勢股（4 檔）與超跌反彈股（0–1 檔，全組合 ≤ 6）
-3. 目標現金（第一天 6%；一般日 min(10%, clip(3% × 倍數, 3%, 10%) ＋ 3% × 買進金額 ÷ 淨值)）
-4. 子產業預算（依產業動能分數比例或等權，單一 ≤ 25%）→ 子產業內趨勢股 80%（依 AIMomentumScore 比例）、超跌反彈股 20%
-5. 個股上限 min(10%（2330 為 20%）, ATR 風險預算 0.6% ÷ (2.5 × ATR%))，超出部分溢出給同子產業、再給其他子產業
-6. 整張換算（B 的 target_shares）、一張超過目標的股票移除並重新分配、剩餘預算補張
-7. Active Share 預檢（內部門檻 20%）：先降 2330、再降與該 ETF 重疊最大的個股
-8. 下單前現金保護（扣買進手續費後 ≥ 淨值 3%，R6）
+1. 主力子產業：本週 6 個（A10 傳入；沒有則依產業動能前 6 名，V2 不設門檻）
+2. 每個主力子產業 4 個名額，依 AIMomentumScore 排名給固定權重 4.50／4.05／3.45／3.00%（占可投資預算，U5）；
+   名額由 A 層 → B 層（同子產業）→ C 層（全池）遞補（B3、U13、U14）
+3. 全池最佳 2 檔（A 或 B 層 AIMomentumScore 最高）各 5%；與主力重疊時加權，合併上限 10%（U3、U4）；每週重選（U16）
+4. 總持股至少 20 檔（C 層補足）、至多 30 檔
+5. 剩餘預算平均分給 AIMomentumScore 前 5 檔（單檔 ≤ 10%，B6 註 2）；子產業 ≤ 25%
+6. 目標現金：首次建倉 6%；一般日 clip(3% × (1 + 10 × max(0, −TAIEX 5 日報酬)), 3%, 10%)（T11）；
+   個股波動緩衝：買進金額 × (1 + max(20 日、5 日日報酬標準差)) × 0.425%（U8）
+7. 每週調整日：續抱股依新排名調整權重，差 ≥ 0.5 個百分點才下單（U15）；其他日子續抱股不加減碼
+8. 整張換算、Active Share 預檢（內部 20%）、下單前現金保護（3%，R6）
 
-只做「建倉／補位」的配置：要續抱哪些持股（keep）由 A10 出場與週調整決定後傳進來；
-續抱的股票維持現有股數，不在這裡加減碼。所有數字由程式依 params/ 計算，不使用 LLM。
+要賣哪些、降碼哪些由 A10 出場與週調整決定後傳進來（keep、trim_to）。所有數字由程式依 params/ 計算，不使用 LLM。
 """
 from __future__ import annotations
 
+import csv
 import math
 from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
 
 import config
 import derive_orders as dor
@@ -26,267 +30,135 @@ try:
 except Exception:            # pragma: no cover
     asx = None
 
+_ROOT = Path(__file__).resolve().parent
+
 
 class InsufficientCandidates(RuntimeError):
-    """依所有放寬步驟仍湊不滿官方下限 20 檔；run_all 改走保底版。"""
+    """三層遞補後仍湊不滿官方下限 20 檔；run_all 改走保底版。"""
 
 
 @dataclass
 class Allocation:
     shares: dict[str, int]                       # 目標股數（含續抱）
     weights: dict[str, float]                    # 目標股數 × T-1 收盤 ÷ 淨值
-    target_weight: dict[str, float]              # 給 D-Plan decisions 的 target_weight（換算後剛好等於目標股數）
-    roles: dict[str, str]                        # trend／rebound／fill／kept
-    industries: list[dict]                       # 入選子產業：{sub_industry, rank, score, level, budget, codes}
+    target_weight: dict[str, float]              # 新買進與調整股的 target_weight（換算後剛好等於目標股數）
+    roles: dict[str, str]                        # main／best／main+best／fill（C 層補足）／kept
+    industries: list[dict]                       # 主力子產業：{sub_industry, rank, score, level, budget, codes, slots}
     cash_target: float
     projected_cash: float
-    steps: list[str] = field(default_factory=list)      # 用到的放寬步驟（給 inference 寫理由）
+    steps: list[str] = field(default_factory=list)      # 遞補紀錄（給 inference 寫理由）
     notes: list[str] = field(default_factory=list)
     dropped: dict[str, str] = field(default_factory=dict)
+    tiers: dict[str, str] = field(default_factory=dict)          # 代號 → A／B／C
+    slot_rank: dict[str, int] = field(default_factory=dict)      # 代號 → 子產業內第幾名（1–4）
+    best: list[str] = field(default_factory=list)                # 本週全池最佳
+    adjust: dict[str, int] = field(default_factory=dict)         # 每週調整：續抱股的新股數
 
 
 # ----------------------------------------------------------------------
-# 候選池（B3、T4、T14）
+# 小工具
 # ----------------------------------------------------------------------
 
-def _ok_at(st: dict, tech_min: float) -> bool:
-    """基本資格通過，且趨勢股門檻除了「技術分」以外都通過、技術分 ≥ tech_min。"""
-    if st["eligibility_fails"]:
-        return False
-    others = [f for f in st["trend_entry_fails"] if not f.startswith("技術分")]
-    return not others and st["tech"]["score"] >= tech_min
+def _ai(st: dict, c: str) -> float:
+    return float((st.get(c) or {}).get("ai_momentum") or 0.0)
 
 
-def _ok_t14(st: dict, P) -> bool:
-    """T14 暫定 ⑤：只要求基本資格、當日漲幅 ≤ 7%、沒有過熱扣分。"""
-    chg = st["raw"].get("chg_1d")
-    return (not st["eligibility_fails"] and chg is not None and chg <= P.strategy["entry"]["chg_1d_max"]
-            and st["tech"]["overheat"] == 0)
+def stock_cap(code: str, st: dict | None, P) -> float:
+    """個股上限（占淨值）；選股設計 v2.2 起 ATR 名目曝險只當進場門檻，不再當權重上限。"""
+    W = P.strategy["weights"]
+    return float(W["stock_cap_overrides"].get(code, W["stock_cap"]))
 
-
-def candidate_levels(P) -> list[tuple[str, callable]]:
-    E = P.strategy["entry"]
-    levels = [("門檻", lambda s: s["trend_ok"])]
-    for th in E.get("tech_min_relax", []):
-        levels.append((f"技術分放寬至 {th}", lambda s, th=th: _ok_at(s, th)))
-    levels.append(("T14 補足", lambda s: _ok_t14(s, P)))
-    return levels
-
-
-def _pool(scores: dict, sub: str, pred, exclude: set) -> list[str]:
-    cs = [c for c, s in scores["stocks"].items() if s["sub_industry"] == sub and c not in exclude and pred(s)]
-    return sorted(cs, key=lambda c: (-(scores["stocks"][c]["ai_momentum"] or 0), c))
-
-
-# ----------------------------------------------------------------------
-# 選子產業與個股（B2、B4.4、B5、T4、T14）
-# ----------------------------------------------------------------------
-
-def pick(scores: dict, P, keep: set[str] | None = None, exclude: set[str] | None = None,
-         min_total: int | None = None, fixed: list[str] | None = None,
-         kept_roles: dict[str, str] | None = None) -> tuple[list[dict], list[str]]:
-    """回傳（入選子產業清單, 用到的放寬步驟）。每個子產業：{sub_industry, rank, score, level, trend, rebound}。
-
-    keep：續抱的持股（不重複選入）；exclude：今天不買的代號（例如 A10 剛賣出的）；
-    min_total：續抱＋新選至少要幾檔（官方下限 20）；6 個子產業湊不滿時再往下加子產業。
-    fixed：本週已決定的主力子產業（非每週調整日由 A10 傳入）；只在這些子產業補空位。
-    kept_roles：續抱持股的角色（trend／fill／rebound），用來算每個子產業還有幾個空位。"""
-    I, H, R = P.strategy["industry"], P.strategy["holdings"], P.strategy["rebound"]
-    keep = set(keep or ()) | set(exclude or ())
-    n_main, per = I["n_main"], H["trend_per_industry"]
-    lim = I["max_rank_search"]
-    ranked = [it for it in scores["industries"] if it["score"] is not None]
-    levels = candidate_levels(P)
-    chosen: dict[str, dict] = {}
-    steps: list[str] = []
-    kept_roles = kept_roles or {}
-    sub_of = {c: s["sub_industry"] for c, s in scores["stocks"].items()}
-    kept_trend = {}
-    kept_rb = set()
-    for c, r in kept_roles.items():
-        sub = sub_of.get(c)
-        if r == "rebound":
-            kept_rb.add(sub)
-        else:
-            kept_trend[sub] = kept_trend.get(sub, 0) + 1
-    if fixed is not None:
-        order = {it["sub_industry"]: it for it in ranked}
-        for sub in fixed:
-            it = order.get(sub, {"sub_industry": sub, "rank": 99, "score": 0.0})
-            chosen[sub] = {"sub_industry": sub, "rank": it["rank"], "score": it["score"], "level": "本週主力",
-                           "trend": [], "slots": max(0, per - kept_trend.get(sub, 0))}
-
-    def try_add(it, level_name, pred, need, search_lim):
-        if it["sub_industry"] in chosen or it["rank"] > search_lim or len(chosen) >= n_main:
-            return
-        pool = _pool(scores, it["sub_industry"], pred, keep)
-        if len(pool) >= need:
-            chosen[it["sub_industry"]] = {"sub_industry": it["sub_industry"], "rank": it["rank"], "score": it["score"],
-                                          "level": level_name, "trend": pool[:per]}
-
-    # ① 門檻、4 檔；② 門檻、3 檔（T4）；④ 技術分放寬（4、3 檔）；⑤ T14（4、3 檔，14 個子產業都找）
-    for li, (name, pred) in enumerate(levels if fixed is None else []):
-        search = len(ranked) if name.startswith("T14") else lim
-        for need in (per, per - 1):
-            if need == per - 1 and not I.get("allow_three_after_search", True):
-                continue
-            before = len(chosen)
-            for it in ranked:
-                try_add(it, name if need == per else f"{name}（3 檔）", pred, need, search)
-            if len(chosen) > before and (li > 0 or need < per):
-                steps.append(f"{name}{'' if need == per else '（3 檔）'}：補入 {len(chosen) - before} 個子產業")
-        if len(chosen) >= n_main:
-            break
-
-    # 子產業內不足 4 檔：用較寬的候選池補到 4 檔
-    used = set(keep) | {c for v in chosen.values() for c in v["trend"]}
-    for v in chosen.values():
-        want = v.get("slots", per)
-        for name, pred in levels:
-            if len(v["trend"]) >= want:
-                break
-            more = [c for c in _pool(scores, v["sub_industry"], pred, used) if c not in v["trend"]]
-            add = more[:want - len(v["trend"])]
-            if add:
-                v["trend"] += add
-                used |= set(add)
-                if name != "門檻" or fixed is None:
-                    steps.append(f"{v['sub_industry']}：以「{name}」補 {len(add)} 檔")
-
-    # 全組合仍不足官方下限：6 個子產業之外依排名再加子產業（任一放寬層級，至少 3 檔）
-    n_keep = len(set(keep) - set(exclude or ()))
-    if min_total and fixed is None:
-        for it in ranked:
-            if n_keep + sum(len(v["trend"]) for v in chosen.values()) >= min_total:
-                break
-            if it["sub_industry"] in chosen:
-                continue
-            for name, pred in levels:
-                pool = _pool(scores, it["sub_industry"], pred, used)
-                if len(pool) >= per - 1:
-                    chosen[it["sub_industry"]] = {"sub_industry": it["sub_industry"], "rank": it["rank"],
-                                                  "score": it["score"], "level": f"{name}（湊滿 {min_total} 檔）",
-                                                  "trend": pool[:per]}
-                    used |= set(pool[:per])
-                    steps.append(f"檔數不足 {min_total}：加入第 {it['rank']} 名 {it['sub_industry']}（{name}）")
-                    break
-
-    # 超跌反彈股：每個子產業最多 1 檔、全組合最多 6 檔（B4.4）
-    total_rb = 0
-    for v in sorted(chosen.values(), key=lambda x: x["rank"]):
-        v["rebound"] = None
-        if total_rb >= R["max_total"] or v["sub_industry"] in kept_rb:
-            continue
-        cands = [c for c, s in scores["stocks"].items()
-                 if s["sub_industry"] == v["sub_industry"] and s["rebound_ok"] and c not in used]
-        if cands:
-            best = max(cands, key=lambda c: (scores["stocks"][c]["rebound_rank"] or 0, c))
-            v["rebound"] = best
-            used.add(best)
-            total_rb += 1
-    out = sorted(chosen.values(), key=lambda x: x["rank"])
-    return out, steps
-
-
-# ----------------------------------------------------------------------
-# 現金（B7、T11）
-# ----------------------------------------------------------------------
 
 def market_multiplier(taiex_ret_5d: float | None, P) -> float:
     C = P.strategy["cash"]
-    r5 = taiex_ret_5d or 0.0
-    return 1 + C["market_multiplier_k"] * max(0.0, -r5)
+    return 1 + C["market_multiplier_k"] * max(0.0, -(taiex_ret_5d or 0.0))
 
 
-def cash_target(day1: bool, taiex_ret_5d: float | None, buy_ratio: float, P) -> float:
+def cash_target(day1: bool, taiex_ret_5d: float | None, P) -> float:
     C = P.strategy["cash"]
     if day1:
         return float(C["day1_target"])
-    c = min(C["max"], max(C["base"], C["base"] * market_multiplier(taiex_ret_5d, P)))
-    return min(C["max"], c + C["buy_buffer"] * max(0.0, buy_ratio))
+    return min(C["max"], max(C["base"], C["base"] * market_multiplier(taiex_ret_5d, P)))
 
 
-# ----------------------------------------------------------------------
-# 權重（B6）
-# ----------------------------------------------------------------------
-
-def stock_cap(code: str, st: dict, P) -> float:
-    W, E = P.strategy["weights"], P.strategy["entry"]
-    cap = float(W["stock_cap_overrides"].get(code, W["stock_cap"]))
-    atr = st["raw"].get("atr_pct")
-    if atr:
-        cap = min(cap, E["atr_risk_budget"] / (P.strategy["exits"]["stop_k"] * atr))
-    return cap
-
-
-def industry_budgets(inds: list[dict], equity: float, P) -> dict[str, float]:
-    """B_i = E × S_i ÷ ΣS（或等權），單一子產業 ≤ industry_cap，超出部分依比例分給其他（反覆至無超出）。"""
-    I = P.strategy["industry"]
-    cap = float(P.strategy["weights"]["industry_cap"])
-    if I.get("allocation", "score") == "equal":
-        base = {v["sub_industry"]: 1.0 for v in inds}
-    else:
-        base = {v["sub_industry"]: max(float(v["score"] or 0), 1e-6) for v in inds}
-    budget: dict[str, float] = {}
-    free = dict(base)
-    remain = equity
-    for _ in range(len(inds) + 1):
-        tot = sum(free.values())
-        if tot <= 0:
-            break
-        over = {s: remain * w / tot for s, w in free.items() if remain * w / tot > cap}
-        if not over:
-            for s, w in free.items():
-                budget[s] = remain * w / tot
-            break
-        for s in over:
-            budget[s] = cap
-            remain -= cap
-            free.pop(s)
-    return budget
+def vol5_map(d: date | None, codes, days: int = 5) -> dict[str, float]:
+    """最近 days 個交易日特徵檔的 chg_1d → 日報酬標準差（樣本數 < 3 不算）。不改介面（B14 表）。"""
+    if d is None:
+        return {}
+    try:
+        import trade_calendar as tc
+        ds, cur = [], d
+        for _ in range(days):
+            ds.append(cur)
+            cur = tc._step(cur, -1)
+    except Exception:
+        return {}
+    vals: dict[str, list[float]] = {}
+    for x in ds:
+        p = Path(config.FEATURES_DIR)
+        p = (p if p.is_absolute() else _ROOT / p) / f"{x.isoformat()}.csv"
+        if not p.exists():
+            continue
+        with open(p, encoding="utf-8-sig", newline="") as f:
+            for r in csv.DictReader(f):
+                c = (r.get("code") or "").strip()
+                if c in codes:
+                    try:
+                        vals.setdefault(c, []).append(float(r.get("chg_1d")))
+                    except (TypeError, ValueError):
+                        pass
+    out = {}
+    for c, v in vals.items():
+        if len(v) >= 3:
+            m = sum(v) / len(v)
+            out[c] = math.sqrt(sum((x - m) ** 2 for x in v) / (len(v) - 1))
+    return out
 
 
-def stock_weights(inds: list[dict], budget: dict[str, float], scores: dict, P) -> tuple[dict[str, float], dict[str, str], list[str]]:
-    """子產業內：趨勢股 80% 依 AIMomentumScore 比例、超跌反彈股 20%；超過個股上限的部分溢出。"""
-    R = P.strategy["rebound"]
+def vol_buffer(codes_amt: dict[str, float], scores: dict, P) -> float:
+    """個股波動緩衝（U8）：Σ 買進金額 × (1 + max(20 日、5 日日報酬標準差)) × rate。"""
+    rate = float(P.strategy["cash"].get("vol_buffer_rate") or 0.0)
+    if not rate or not codes_amt:
+        return 0.0
     st = scores["stocks"]
-    w: dict[str, float] = {}
-    roles: dict[str, str] = {}
-    notes: list[str] = []
-    for v in inds:
-        b = budget[v["sub_industry"]]
-        trend = v["trend"]
-        rb_share = R["industry_budget"] if v.get("rebound") else 0.0
-        ai = {c: max(st[c]["ai_momentum"] or 0.0, 1e-6) for c in trend}
-        tot = sum(ai.values())
-        for c in trend:
-            w[c] = b * (1 - rb_share) * ai[c] / tot
-            roles[c] = "trend" if v["level"] == "門檻" else "fill"
-        if v.get("rebound"):
-            w[v["rebound"]] = b * rb_share
-            roles[v["rebound"]] = "rebound"
-    # 溢出（B6 第 5 點）：先給同子產業未達上限者（依 AIMomentumScore 比例），再給其他子產業
-    caps = {c: stock_cap(c, st[c], P) for c in w}
-    sub_of = {c: st[c]["sub_industry"] for c in w}
-    leftover = 0.0
-    for _ in range(20):
-        excess = {c: w[c] - caps[c] for c in w if w[c] > caps[c] + 1e-12}
-        if not excess:
-            break
-        for c, x in excess.items():
-            w[c] = caps[c]
-            same = [d for d in w if sub_of[d] == sub_of[c] and w[d] < caps[d] - 1e-12]
-            others = [d for d in w if w[d] < caps[d] - 1e-12]
-            tgt = same or others
-            if not tgt:
-                leftover += x
-                continue
-            tot = sum(max(st[d]["ai_momentum"] or 0, 1e-6) for d in tgt)
-            for d in tgt:
-                w[d] += x * max(st[d]["ai_momentum"] or 0, 1e-6) / tot
-    if leftover > 1e-9:
-        notes.append(f"個股上限（含 ATR 風險預算）使 {leftover:.2%} 的預算無法分配，留為現金")
-    return w, roles, notes
+    try:
+        d = date.fromisoformat(scores.get("date"))
+    except (TypeError, ValueError):
+        d = None
+    v5 = vol5_map(d, set(codes_amt))
+    tot = 0.0
+    for c, amt in codes_amt.items():
+        v20 = ((st.get(c) or {}).get("raw") or {}).get("vol_20d")
+        v20d = v20 / math.sqrt(252) if v20 else 0.0           # 特徵 vol_20d 是年化值 → 換成日報酬標準差
+        tot += amt * (1 + max(v20d, v5.get(c, 0.0))) * rate
+    return tot
+
+
+def _pool(st: dict, sub: str | None, tiers: tuple, used: set) -> list[str]:
+    cs = [c for c, s in st.items() if (sub is None or s["sub_industry"] == sub) and c not in used
+          and s.get("tier") in tiers]
+    if sub is None:                                         # C 層（全池）：只依 AIMomentumScore
+        return sorted(cs, key=lambda c: (-_ai(st, c), c))
+    order = {"A": 0, "B": 1, "C": 2}                        # 同子產業：A 層優先，再 B 層
+    return sorted(cs, key=lambda c: (order[st[c]["tier"]], -_ai(st, c), c))
+
+
+def main_industries(scores: dict, P, fixed: list[str] | None = None) -> list[dict]:
+    ranked = [it for it in scores["industries"] if it["score"] is not None]
+    by = {it["sub_industry"]: it for it in ranked}
+    if fixed is not None:
+        return [{"sub_industry": s, "rank": by.get(s, {}).get("rank", 99), "score": by.get(s, {}).get("score"),
+                 "level": "本週主力"} for s in fixed]
+    return [{"sub_industry": it["sub_industry"], "rank": it["rank"], "score": it["score"], "level": "前 6 名"}
+            for it in ranked[:P.strategy["industry"]["n_main"]]]
+
+
+def pick_best(scores: dict, P, exclude: set) -> list[str]:
+    """全池最佳 n 檔：A 或 B 層 AIMomentumScore 最高（U3）。"""
+    st = scores["stocks"]
+    n = P.strategy["holdings"]["best_n"]
+    cs = [c for c, s in st.items() if s.get("tier") in ("A", "B") and c not in exclude]
+    return sorted(cs, key=lambda c: (-_ai(st, c), c))[:n]
 
 
 # ----------------------------------------------------------------------
@@ -365,151 +237,316 @@ def active_share_adjust(w: dict[str, float], kept_w: dict[str, float], etf: dict
 def allocate(scores: dict, state: dict, prev_close: dict[str, float], P=None, *, keep: set[str] | None = None,
              exclude: set[str] | None = None, etf_holdings: dict | None = None,
              industries: list[str] | None = None, kept_roles: dict[str, str] | None = None,
-             max_total: int | None = None, trim_to: dict[str, float] | None = None) -> Allocation:
-    """建倉／補位配置。keep = 續抱的持股（由 A10 決定；None = 全部續抱）；exclude = 今天不買的代號
-    （預設 = 不續抱的持股，避免同一天賣了又買）。第一天（沒有持股）建完整組合。
-    industries：本週主力子產業（A10 傳入；None = 依分數重選）；kept_roles：續抱持股的角色（算空位用）；
-    trim_to：續抱但今天減碼的持股 → 減碼後的目標權重（減碼釋出的現金可用來補位）。"""
+             max_total: int | None = None, trim_to: dict[str, float] | None = None,
+             weekly: bool = False, best: list[str] | None = None) -> Allocation:
+    """建倉／補位／每週調整的配置。
+
+    keep：續抱的持股（A10 決定；None = 全部續抱）；exclude：今天不買的代號（預設含不續抱的持股，避免同一天賣了又買）；
+    industries：本週主力子產業（None = 依分數前 6 名）；kept_roles：續抱持股的角色（main／best／main+best／fill）；
+    trim_to：今天減碼的持股 → 目標權重；weekly：每週調整日（續抱股依新排名調整權重、全池最佳重選）；
+    best：上週選出的全池最佳（非每週調整日沿用）。"""
     if P is None:
         import scoring
         P = scoring.load_params()
-    H = P.strategy["holdings"]
+    H, W = P.strategy["holdings"], P.strategy["weights"]
     nav, cash = float(state["nav"]), float(state["cash"])
     holdings = {str(c): int(s) for c, s in (state.get("holdings") or {}).items() if int(s) > 0}
     keep = set(holdings) if keep is None else set(keep) & set(holdings)
     day1 = not holdings
     st = scores["stocks"]
+    trim_to = dict(trim_to or {})
+    kept_roles = {c: (kept_roles or {}).get(c, "main") for c in keep}
     if etf_holdings is None and asx is not None:
         try:
             etf_holdings = asx.load_holdings()
         except Exception:
             etf_holdings = {}
-
     exclude = (set(holdings) - keep) | set(exclude or ())
-    kept_roles = {c: (kept_roles or {}).get(c, "trend") for c in keep}
-    inds, steps = pick(scores, P, keep, exclude, min_total=config.MIN_HOLDINGS, fixed=industries,
-                       kept_roles=kept_roles)
-    notes: list[str] = []
-    # 超過 30 檔（T12 暫定）：先刪排序分數最低的新超跌反彈股，再刪 AIMomentumScore 最低的新趨勢股
     cap_total = max_total or H["total_max"]
-    while len(keep) + sum(len(v["trend"]) + (1 if v.get("rebound") else 0) for v in inds) > cap_total:
-        rbs = [v for v in inds if v.get("rebound")]
-        if rbs:
-            v = min(rbs, key=lambda x: (st[x["rebound"]]["rebound_rank"] or 0, x["rebound"]))
-            notes.append(f"持股會超過 {cap_total} 檔：不買超跌反彈股 {v['rebound']}（T12）")
-            v["rebound"] = None
-            continue
-        cand = [(st[c]["ai_momentum"] or 0, c, v) for v in inds for c in v["trend"]]
-        if not cand:
+    notes: list[str] = []
+    steps: list[str] = []
+
+    c_t = cash_target(day1, scores.get("taiex_ret_5d"), P)
+    inv = 1 - c_t                                           # 可投資預算（占淨值）
+    rw = [float(x) for x in W["rank_weights"]]
+    inds = main_industries(scores, P, industries)
+    main_subs = [v["sub_industry"] for v in inds]
+
+    # ---- 1. 主力子產業的名額（A → B 層，同子產業）----
+    used = set(keep) | set(exclude)
+    tiers: dict[str, str] = {}
+    slot_of: dict[str, tuple[str, int]] = {}                # 代號 → (子產業, 名次)
+    vacancies: list[tuple[str, int]] = []
+    new: list[str] = []
+    for v in inds:
+        sub = v["sub_industry"]
+        kept_here = [c for c in keep if (st.get(c) or {}).get("sub_industry") == sub
+                     and kept_roles.get(c) != "best"]
+        cands = _pool(st, sub, ("A", "B"), used)
+        n_new = max(0, H["per_industry"] - len(kept_here))
+        add = cands[:n_new]
+        used |= set(add)
+        new += add
+        for c in add:
+            tiers[c] = st[c]["tier"]
+        members = sorted(kept_here + add, key=lambda c: (-_ai(st, c), c))
+        for k, c in enumerate(members):
+            slot_of[c] = (sub, min(k, len(rw) - 1))
+        for k in range(len(members), H["per_industry"]):
+            vacancies.append((sub, k))
+        if n_new and len(add) < n_new:
+            steps.append(f"{sub}：A、B 層只有 {len(add)} 檔可買，{n_new - len(add)} 個名額由 C 層（全池）遞補")
+        v["slots"] = [{"code": c, "rank": slot_of[c][1] + 1, "tier": st.get(c, {}).get("tier"),
+                       "kept": c in keep} for c in members]
+
+    # ---- 2. C 層：空名額由全池遞補（沿用名額的排名權重，U14）----
+    for sub, k in vacancies:
+        pool = _pool(st, None, ("A", "B", "C"), used)
+        if not pool:
             break
-        _, c, v = min(cand)
-        v["trend"].remove(c)
-        notes.append(f"持股會超過 {cap_total} 檔：不買 AIMomentumScore 最低的 {c}（T12）")
-    inds = [v for v in inds if v["trend"] or v.get("rebound") or any(
-        st.get(c, {}).get("sub_industry") == v["sub_industry"] for c in keep)]
-    n_new = sum(len(v["trend"]) + (1 if v.get("rebound") else 0) for v in inds)
-    if len(keep) + n_new < config.MIN_HOLDINGS and not (keep and industries is not None):
-        raise InsufficientCandidates(
-            f"所有放寬步驟後只有 {n_new} 檔新候選＋{len(keep)} 檔續抱，少於官方下限 {config.MIN_HOLDINGS} 檔")
-    if len(keep) + n_new < H["total_min"]:
-        notes.append(f"持股 {len(keep) + n_new} 檔，少於本隊結構下限 {H['total_min']} 檔（官方下限 20 檔已滿足）")
+        c = pool[0]
+        used.add(c)
+        new.append(c)
+        tiers[c] = st[c]["tier"]
+        slot_of[c] = (sub, min(k, len(rw) - 1))
+        steps.append(f"{sub} 第 {k + 1} 名的名額由 {c}（{st[c]['sub_industry']}，{st[c]['tier']} 層）遞補")
 
-    kept_value = sum(holdings[c] * prev_close[c] for c in keep)
-    kept_w = {c: holdings[c] * prev_close[c] / nav for c in keep}
-    sells = sum(holdings[c] * prev_close[c] for c in holdings if c not in keep)
-    for c, tw in (trim_to or {}).items():
+    # ---- 3. 全池最佳 2 檔（U3、U16）----
+    if weekly or day1 or best is None:
+        best = pick_best(scores, P, set(exclude))
+    else:
+        best = [c for c in best if c not in exclude and c in st]
+    best_only = []
+    for c in best:
+        if c not in slot_of and c not in keep and c not in used:
+            used.add(c)
+            new.append(c)
+            tiers[c] = st[c]["tier"]
+            best_only.append(c)
+        elif c in keep and c not in slot_of:
+            best_only.append(c)
+
+    # ---- 4. 官方下限 20 檔：C 層補足；仍不足時用最後補足層（D，暫定）----
+    n_now = len(keep) + len(new)
+    while n_now < H["total_min"]:
+        pool = _pool(st, None, ("A", "B", "C"), used)
+        if not pool:
+            break
+        c = pool[0]
+        used.add(c)
+        new.append(c)
+        tiers[c] = st[c]["tier"]
+        steps.append(f"總持股不足 {H['total_min']} 檔：C 層補入 {c}")
+        n_now += 1
+    TD = (P.strategy.get("tiers") or {}).get("D") or {}
+    if n_now < H["total_min"] and TD.get("enabled"):
+        pool = sorted((c for c, x in st.items() if c not in used and not x.get("tier") and not x.get("eligibility_fails")
+                       and ((x.get("raw") or {}).get("chg_1d") is not None)
+                       and x["raw"]["chg_1d"] <= TD["chg_1d_max"]), key=lambda c: (-_ai(st, c), c))
+        for c in pool[:H["total_min"] - n_now]:
+            used.add(c)
+            new.append(c)
+            tiers[c] = "D"
+            steps.append(f"A／B／C 層不足 {H['total_min']} 檔：最後補足層補入 {c}（AIMomentumScore {_ai(st, c):.1f}，暫定）")
+            n_now += 1
+    if n_now < config.MIN_HOLDINGS:
+        raise InsufficientCandidates(f"三層遞補後只有 {n_now} 檔（含續抱 {len(keep)} 檔），少於官方下限 {config.MIN_HOLDINGS} 檔")
+    # 上限 30 檔：先刪 C 層補足、再刪分數最低的新買進
+    while len(keep) + len(new) > cap_total:
+        c = min(new, key=lambda x: ({"D": -1, "C": 0, "B": 1, "A": 2}[tiers[x]], _ai(st, x), x))
+        new.remove(c)
+        slot_of.pop(c, None)
+        if c in best_only:
+            best_only.remove(c)
+        notes.append(f"持股會超過 {cap_total} 檔：不買 {c}（T12）")
+
+    # ---- 5. 目標權重（占淨值）----
+    target: dict[str, float] = {}
+    roles: dict[str, str] = {}
+    fill_extra = [c for c in new if c not in slot_of and c not in best]
+    for c, (sub, k) in slot_of.items():
+        target[c] = rw[k] * inv
+        roles[c] = "main" if st.get(c, {}).get("sub_industry") == sub else "fill"     # 跨子產業遞補的 C 層 = fill
+    for c in fill_extra:
+        target[c] = rw[-1] * inv
+        roles[c] = "fill"
+    for c in best:
+        if c in target:
+            target[c] = min(float(W["combined_cap"]), target[c] + float(W["best_weight"]) * inv)
+            roles[c] = "main+best"
+        elif c in keep or c in new:
+            target[c] = float(W["best_weight"]) * inv
+            roles[c] = "best"
+    for c in keep:
+        roles.setdefault(c, kept_roles.get(c, "main"))
+    cur_w = {c: holdings[c] * prev_close[c] / nav for c in keep}
+    for c in keep:                                          # 沒有名額也不是最佳的續抱股（例如 C 層補足）：維持現有權重
+        target.setdefault(c, cur_w[c])
+    if not weekly:                                          # 非每週調整日：續抱股不加減碼
+        for c in keep:
+            target[c] = cur_w[c]
+    for c, tw in trim_to.items():
         if c in keep:
-            freed = max(0.0, holdings[c] * prev_close[c] - tw * nav)
-            sells += freed
-            kept_value -= freed
-            kept_w[c] = tw
-    cash_after_sell = cash + sells * (1 - config.FEE_RATE - config.SELL_TAX_RATE)
+            target[c] = tw
 
-    # 目標現金：一般日需要知道買進金額，反覆兩次
-    buy_ratio = max(0.0, 1 - kept_value / nav - P.strategy["cash"]["base"])
-    for _ in range(2):
-        c_t = cash_target(day1, scores.get("taiex_ret_5d"), buy_ratio, P)
-        equity_new = max(0.0, 1 - c_t - kept_value / nav)
-        buy_ratio = equity_new
+    # ---- 6. 剩餘預算 → 前 5 檔（單檔 ≤ 上限）----
+    movable = [c for c in target if (weekly or c in new) and c not in trim_to]
+
+    m_cap = float(W.get("stock_cap_margin", 0.005))         # 留給整張進位與隔日漲價（個股上限 10%）
+
+    def cap_of(c: str) -> float:
+        cap = min(stock_cap(c, None, P), float(W["combined_cap"])) if c in best else stock_cap(c, None, P)
+        return cap - m_cap
+    left = inv - sum(target.values())
+    if left > 1e-6 and movable:
+        top = sorted(movable, key=lambda c: (-_ai(st, c), c))
+        first = top[:int(W["leftover_top_n"])]
+        for group in (first, top):
+            for _ in range(10):
+                room = [c for c in group if target[c] < cap_of(c) - 1e-9]
+                if left <= 1e-6 or not room:
+                    break
+                each = left / len(room)
+                for c in room:
+                    add = min(each, cap_of(c) - target[c])
+                    target[c] += add
+                    left -= add
+        notes.append(f"剩餘預算分給 AIMomentumScore 前 {W['leftover_top_n']} 檔（B6 註 2）"
+                     + (f"；仍有 {left:.2%} 無法分配" if left > 1e-4 else ""))
+
+    # ---- 7. 子產業 ≤ 25%（以實際所屬子產業計，含續抱股；留 0.5 個百分點給整張進位與價格變動）----
+    capi = float(W["industry_cap"]) - float(W.get("industry_cap_margin", 0.005))
+
+    def sub_of(c: str) -> str:
+        return st.get(c, {}).get("sub_industry", "")
+
+    def by_sub() -> dict[str, float]:
+        out: dict[str, float] = {}
+        for c, x in target.items():
+            out[sub_of(c)] = out.get(sub_of(c), 0.0) + x
+        return out
+    floor_w = rw[-1] * inv
+    for _ in range(10):
+        bs = by_sub()
+        over = {x: v - capi for x, v in bs.items() if v > capi + 1e-9}
+        if not over:
+            break
+        freed = 0.0
+        for sub, x in over.items():
+            mine = sorted([c for c in target if sub_of(c) == sub and c in movable], key=lambda c: (_ai(st, c), c))
+            for lo in (floor_w, 0.0):                      # 先降到最低名額權重，不夠再整檔不買
+                for c in mine:
+                    if x <= 1e-9:
+                        break
+                    cut = min(x, max(0.0, target[c] - lo))
+                    target[c] -= cut
+                    x -= cut
+                    freed += cut
+            if x > 1e-9:
+                notes.append(f"子產業 {sub} 的續抱股合計已超過 {capi:.1%}，今天不再買進該子產業（減碼由每週調整處理）")
+        for c in [c for c in new if target.get(c, 0) <= 1e-9]:
+            new.remove(c)
+            target.pop(c, None)
+            movable.remove(c)
+            notes.append(f"子產業上限：{c} 不買")
+        bs = by_sub()
+        recv = [d for d in movable if bs.get(sub_of(d), 0) < capi - 1e-9 and target[d] < cap_of(d) - 1e-9]
+        for d in sorted(recv, key=lambda c: (-_ai(st, c), c)):
+            if freed <= 1e-9:
+                break
+            add = min(freed / max(1, len(recv)) * 2, cap_of(d) - target[d], capi - by_sub().get(sub_of(d), 0))
+            if add > 0:
+                target[d] += add
+                freed -= add
+        if "子產業上限" not in " ".join(notes):
+            notes.append(f"子產業上限 {float(W['industry_cap']):.0%}（內部 {capi:.1%}）：超過的部分已改分給其他子產業")
+
+    # ---- 8. 預算（可用現金）與 Active Share 預檢 ----
+    sells = sum(holdings[c] * prev_close[c] for c in holdings if c not in keep)
+    for c, tw in trim_to.items():
+        if c in keep:
+            sells += max(0.0, holdings[c] * prev_close[c] - tw * nav)
+    cash_after_sell = cash + sells * (1 - config.FEE_RATE - config.SELL_TAX_RATE)
     if day1:
         C = P.strategy["cash"]
         budget_amt = max(0.0, min(cash * C["day1_budget_ratio"], cash - nav * C["day1_target"]))
     else:
         budget_amt = max(0.0, cash_after_sell - nav * c_t)
-    budget_amt /= (1 + config.FEE_RATE)                    # 買進手續費
-    equity_new = min(equity_new, budget_amt / nav)
-
-    if keep:
-        # 補位：子產業預算以「全部股票曝險」計，新股票依它在子產業內（含續抱）的分數比例分配，總額不超過可用預算
-        budgets = industry_budgets(inds, 1 - c_t, P)
-        w, roles, n2 = {}, {}, []
-        for v in inds:
-            kept_in = [c for c, r in kept_roles.items() if st.get(c, {}).get("sub_industry") == v["sub_industry"]
-                       and r != "rebound"]
-            ai_all = sum(max(st[c]["ai_momentum"] or 0, 1e-6) for c in kept_in + v["trend"]) or 1.0
-            share = 1 - (P.strategy["rebound"]["industry_budget"] if (v.get("rebound") or any(
-                kept_roles.get(c) == "rebound" and st.get(c, {}).get("sub_industry") == v["sub_industry"]
-                for c in kept_roles)) else 0.0)
-            for c in v["trend"]:
-                w[c] = budgets[v["sub_industry"]] * share * max(st[c]["ai_momentum"] or 0, 1e-6) / ai_all
-                roles[c] = "trend" if st[c]["trend_ok"] else "fill"
-            if v.get("rebound"):
-                w[v["rebound"]] = budgets[v["sub_industry"]] * P.strategy["rebound"]["industry_budget"]
-                roles[v["rebound"]] = "rebound"
-        for c in w:
-            w[c] = min(w[c], stock_cap(c, st[c], P))
-        tot = sum(w.values())
-        if tot > equity_new > 0:
-            w = {c: x * equity_new / tot for c, x in w.items()}
-            n2.append(f"補位的目標權重合計 {tot:.2%} 超過可用預算 {equity_new:.2%}，等比例縮小")
-    else:
-        budgets = industry_budgets(inds, equity_new, P)
-        w, roles, n2 = stock_weights(inds, budgets, scores, P)
-    notes += n2
-    w, n3 = active_share_adjust(w, kept_w, etf_holdings or {}, P, scores)
+    buys = {c: target[c] for c in new}
+    adds = {c: target[c] - cur_w[c] for c in keep if weekly and c not in trim_to
+            and target[c] - cur_w[c] >= float(W["adjust_min"])}
+    reduces = {c: target[c] for c in keep if weekly and c not in trim_to
+               and cur_w[c] - target[c] >= float(W["adjust_min"])}
+    for c, tw in reduces.items():
+        budget_amt += (cur_w[c] - tw) * nav * (1 - config.FEE_RATE - config.SELL_TAX_RATE)
+    want = sum(buys.values()) * nav + sum(adds.values()) * nav
+    buf = vol_buffer({**{c: x * nav for c, x in buys.items()}, **{c: x * nav for c, x in adds.items()}}, scores, P)
+    room = max(0.0, budget_amt / (1 + config.FEE_RATE) - buf)
+    if want > room > 0:
+        k = room / want
+        buys = {c: x * k for c, x in buys.items()}
+        adds = {c: x * k for c, x in adds.items()}
+        notes.append(f"新買進與加碼合計 {want / nav:.2%} 超過可用預算 {room / nav:.2%}（已扣手續費與波動緩衝 {buf / nav:.2%}），等比例縮小")
+    kept_w = {c: (target[c] if c in reduces or c in trim_to else cur_w[c]) for c in keep}
+    buys, n3 = active_share_adjust(buys, {**kept_w, **{c: cur_w[c] + x for c, x in adds.items()}},
+                                   etf_holdings or {}, P, scores)
     notes += n3
-    caps = {c: stock_cap(c, st[c], P) for c in w}
 
+    # ---- 9. 整張換算 ----
+    caps = {c: cap_of(c) for c in buys}
     dropped: dict[str, str] = {}
-    for _ in range(3):
-        shares, zero = to_lots(w, nav, prev_close, budget_amt, caps)
-        if not zero:
-            break
-        for c in zero:
-            dropped[c] = f"一張 {config.LOT_SIZE * prev_close[c] / nav:.2%} 超過目標權重 {w[c]:.2%}"
-            sub = st[c]["sub_industry"]
-            x = w.pop(c)
-            roles.pop(c, None)
-            same = [d for d in w if st[d]["sub_industry"] == sub] or list(w)
-            tot = sum(max(st[d]["ai_momentum"] or 0, 1e-6) for d in same)
-            for d in same:
-                w[d] += x * max(st[d]["ai_momentum"] or 0, 1e-6) / tot
-        caps = {c: stock_cap(c, st[c], P) for c in w}
+    shares, zero = to_lots(buys, nav, prev_close, sum(buys.values()) * nav, caps)
+    for c in zero:
+        dropped[c] = f"一張 {config.LOT_SIZE * prev_close[c] / nav:.2%} 超過目標權重 {buys[c]:.2%}"
     shares = {c: n for c, n in shares.items() if n > 0}
-    if len(keep) + len(shares) < config.MIN_HOLDINGS and not (keep and industries is not None):
+    adjust: dict[str, int] = {}
+    for c, x in adds.items():
+        n = dor.target_shares(cur_w[c] + x, nav, prev_close[c])
+        if n > holdings[c]:
+            adjust[c] = n
+    for c, tw in reduces.items():
+        n = dor.target_shares(tw, nav, prev_close[c])
+        if 0 < n < holdings[c]:
+            adjust[c] = n
+    if len(keep) + len(shares) < config.MIN_HOLDINGS:
         raise InsufficientCandidates(f"整張換算後只剩 {len(keep) + len(shares)} 檔，少於官方下限 {config.MIN_HOLDINGS} 檔")
 
-    # 下單前現金保護（R6）：買進金額含手續費後，現金不得低於淨值 floor
+    # ---- 10. 下單前現金保護（R6）----
     floor = P.strategy["cash"]["floor"]
-    buy_amt = sum(shares[c] * prev_close[c] for c in shares)
-    cash_left = cash_after_sell - buy_amt * (1 + config.FEE_RATE)
-    if cash_left < nav * floor:
-        notes.append(f"下單前現金保護：預估現金 {cash_left / nav:.2%} 低於 {floor:.0%}，等比例降低新買進")
-        scale = max(0.0, (cash_after_sell - nav * floor) / (buy_amt * (1 + config.FEE_RATE)))
-        shares = {c: (int(n * scale) // config.LOT_SIZE) * config.LOT_SIZE for c, n in shares.items()}
-        shares = {c: n for c, n in shares.items() if n > 0}
-        buy_amt = sum(shares[c] * prev_close[c] for c in shares)
-        cash_left = cash_after_sell - buy_amt * (1 + config.FEE_RATE)
 
-    final = {**{c: holdings[c] for c in keep}, **shares}
+    def spend(sh, adj):
+        b = sum(sh[c] * prev_close[c] for c in sh) + sum(max(0, n - holdings[c]) * prev_close[c] for c, n in adj.items())
+        s_ = sum(max(0, holdings[c] - n) * prev_close[c] for c, n in adj.items())
+        return b, s_
+    b_amt, s_amt = spend(shares, adjust)
+    cash_left = cash_after_sell + s_amt * (1 - config.FEE_RATE - config.SELL_TAX_RATE) - b_amt * (1 + config.FEE_RATE) \
+        - vol_buffer({c: shares[c] * prev_close[c] for c in shares}, scores, P)
+    order = sorted(shares, key=lambda c: (_ai(st, c), c))
+    while cash_left < nav * floor and order:
+        c = order.pop(0)
+        if len(keep) + len(shares) - 1 < config.MIN_HOLDINGS:
+            scale = max(0.0, 1 - (nav * floor - cash_left) / max(1.0, sum(shares[x] * prev_close[x] for x in shares)))
+            shares = {x: (int(n * scale) // config.LOT_SIZE) * config.LOT_SIZE for x, n in shares.items()}
+            shares = {x: n for x, n in shares.items() if n > 0}
+            notes.append("下單前現金保護：刪除會低於 20 檔，改為等比例降低新買進")
+        else:
+            notes.append(f"下單前現金保護：預估現金低於 {floor:.0%}，刪除分數最低的新買進 {c}")
+            shares.pop(c)
+        b_amt, s_amt = spend(shares, adjust)
+        cash_left = cash_after_sell + s_amt * (1 - config.FEE_RATE - config.SELL_TAX_RATE) - b_amt * (1 + config.FEE_RATE)
+
+    final = {**{c: holdings[c] for c in keep}, **{c: n for c, n in adjust.items()}, **shares}
     for c in keep:
-        roles[c] = "kept"
+        roles[c] = roles.get(c) or "kept"
     weights = {c: n * prev_close[c] / nav for c, n in final.items()}
-    tw = {c: weight_for_shares(n, prev_close[c], nav) for c, n in shares.items()}
+    tw = {c: weight_for_shares(n, prev_close[c], nav) for c, n in {**shares, **adjust}.items()}
     for v in inds:
-        v["budget"] = round(budgets.get(v["sub_industry"], 0.0), 6)
-        v["codes"] = [c for c in v["trend"] + ([v["rebound"]] if v.get("rebound") else []) if c in shares]
-    proj_cash = (cash_after_sell - buy_amt) / nav               # 與 derive_orders.project 一致（不含手續費）
-    return Allocation(shares=final, weights=weights, target_weight=tw, roles={c: roles[c] for c in final},
-                      industries=inds, cash_target=round(c_t, 6), projected_cash=round(proj_cash, 6),
-                      steps=steps, notes=notes, dropped=dropped)
+        v["budget"] = round(sum(weights.get(c, 0) for c, (s_, _) in slot_of.items() if s_ == v["sub_industry"]), 6)
+        v["codes"] = [c for c, (s_, _) in slot_of.items() if s_ == v["sub_industry"] and c in shares]
+    proj_cash = (cash_after_sell + s_amt - b_amt) / nav
+    return Allocation(shares=final, weights=weights, target_weight=tw,
+                      roles={c: roles.get(c, "main") for c in final}, industries=inds,
+                      cash_target=round(c_t, 6), projected_cash=round(proj_cash, 6), steps=steps, notes=notes,
+                      dropped=dropped, tiers={c: tiers.get(c) or st.get(c, {}).get("tier") for c in final},
+                      slot_rank={c: k + 1 for c, (_, k) in slot_of.items() if c in final},
+                      best=[c for c in best if c in final], adjust=adjust)

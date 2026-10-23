@@ -568,7 +568,9 @@ def risk_scores(rows: dict[str, dict], regime: str, P: Params, nav: float | None
 # ----------------------------------------------------------------------
 
 def rebound_score(r: dict, regime: str, news_ok: bool, mops_bad: bool, P: Params) -> tuple[float, list[str]]:
-    R = P.strategy["rebound"]
+    R = P.strategy.get("rebound")
+    if not R:                                   # 選股設計 v2.2：超跌反彈股刪除
+        return 0.0, ["超跌反彈股已停用"]
     why = []
     if regime == "risk_off":
         return 0.0, ["市場狀態 risk_off"]
@@ -626,7 +628,9 @@ def eligibility(r: dict, d: date, vol_ok: bool | None, liq_pct: float | None, ne
     return fails
 
 
-def trend_entry(r: dict, tech: float, P: Params, tech_min: float | None = None) -> list[str]:
+def trend_entry(r: dict, tech: float, P: Params, tech_min: float | None = None,
+                market_ok: bool | None = None) -> list[str]:
+    """A 層買進門檻 8 項＋不追買（N5 10/23）。market_ok = 大盤收盤 > 大盤 MA20（None = 沒有市場層，不檢查）。"""
     E = P.strategy["entry"]
     tmin = E["tech_min"] if tech_min is None else tech_min
     fails = []
@@ -650,11 +654,66 @@ def trend_entry(r: dict, tech: float, P: Params, tech_min: float | None = None) 
         fails.append(f"不追買：收盤 > MA20 × {1 + nc['ma20_gap_max']:.2f}")
     if r["rsi14"] is not None and r["rsi14"] > nc["rsi_max"]:
         fails.append(f"不追買：RSI14 {r['rsi14']:.1f} > {nc['rsi_max']}")
+    if nc.get("market_above_ma20") and market_ok is False:
+        fails.append("不追買：大盤收盤 ≤ 大盤 MA20（只用在 A 層，暫定 W5）")
     return fails
 
 
+def chips_buy_fails(ch: dict | None, chs: dict, market_name: str, P: Params) -> list[str]:
+    """籌碼面買進條件 4 項（A 層，U6）：總分 ≥ 50、外資 5 日比值 > 0、投信 5 日比值 > 0、一致性 ≥ 50。"""
+    C = P.strategy.get("chips_buy")
+    if not C:
+        return []
+    fails = []
+    if chs.get("score") is None or chs["score"] < C["score_min"]:
+        fails.append(f"籌碼總分 {chs.get('score')} < {C['score_min']}")
+    v = {k: _num(x) for k, x in (ch or {}).items()}
+
+    def ratio(n):
+        return None if v.get(n) is None or not v.get("volume_5d") else v[n] / v["volume_5d"]
+    fr, tr = ratio("foreign_net_5d"), ratio("trust_net_5d")
+    if fr is None or fr <= C["foreign_5d_min"]:
+        fails.append("外資 5 日未淨買超")
+    if tr is None:
+        if not (market_name == "上櫃" and "trust_5d" in (chs.get("skipped") or [])):
+            fails.append("沒有投信 5 日資料")
+    elif tr <= C["trust_5d_min"]:
+        fails.append("投信 5 日未淨買超")
+    cons = (chs.get("factors") or {}).get("consensus_5d")
+    if cons is None or cons < C["consensus_min"]:
+        fails.append(f"三大法人一致性 {cons} < {C['consensus_min']}")
+    return fails
+
+
+def assign_tier(st: dict, r: dict, P: Params) -> str | None:
+    """三層遞補（B3）：A = 基本資格＋A 層門檻＋籌碼條件；B、C 見 strategy.yaml tiers。"""
+    if st["eligibility_fails"]:
+        return None
+    if not st["trend_entry_fails"] and not st["chips_buy_fails"]:
+        return "A"
+    T = P.strategy.get("tiers") or {}
+    ai, chg = st.get("ai_momentum"), r["chg_1d"]
+    B = T.get("B")
+    if B and ai is not None and chg is not None:
+        ok = (st["tech"]["score"] >= B["tech_min"] and ai > B["ai_min"] and chg <= B["chg_1d_max"])
+        if B.get("above_ma20"):
+            ok = ok and r["ma20_gap"] is not None and r["ma20_gap"] > 0
+        if B.get("rsi_max") is not None:
+            ok = ok and r["rsi14"] is not None and r["rsi14"] <= B["rsi_max"]
+        if B.get("no_stall"):
+            ok = ok and not is_stall(r, P.strategy["entry"]["stall"])
+        if ok:
+            return "B"
+    C = T.get("C")
+    if C and ai is not None and chg is not None and ai > C["ai_min"] and chg <= C["chg_1d_max"]:
+        return "C"
+    return None
+
+
 def rebound_entry(r: dict, rb: float, oh: float, regime: str, P: Params) -> list[str]:
-    R, E = P.strategy["rebound"], P.strategy["entry"]
+    R, E = P.strategy.get("rebound"), P.strategy["entry"]
+    if not R:
+        return ["超跌反彈股已停用"]
     fails = []
     if rb < R["entry_score_min"]:
         fails.append(f"超跌反彈分數 {rb:g} < {R['entry_score_min']}")
@@ -730,6 +789,10 @@ def score_day(d: date, *, features: dict | None = None, chips: dict | None = Non
         notes.append("風險表的跳空風險需要近 10 日跳空紀錄，暫列 N/A（權重依比例放大，P-A17）")
     regime = score_regime(mkt, P)
     notes += regime["notes"]
+    gap = _num(mkt.get("taiex_ma20_gap")) if mkt else None
+    market_ok = None if gap is None else gap > 0          # 大盤收盤 > 大盤 MA20（A 層，暫定 W5）
+    if market_ok is False:
+        notes.append("大盤收盤 ≤ 大盤 MA20：A 層今天不新增買進（暫定 W5），名額由 B、C 層遞補")
 
     # 子產業等權報酬（只用 103 檔內、有值者）
     subs: dict[str, list[str]] = {}
@@ -771,10 +834,11 @@ def score_day(d: date, *, features: dict | None = None, chips: dict | None = Non
             "tech": tech, "chips": chs, "risk": risk[c], "news_score": ns,
             "rebound": {"score": rb, "why": rb_why},
             "eligibility_fails": elig,
-            "trend_entry_fails": trend_entry(r, tech["score"], P),
+            "trend_entry_fails": trend_entry(r, tech["score"], P, market_ok=market_ok),
+            "chips_buy_fails": chips_buy_fails(chips_d.get(c), chs, info["market"], P),
             "rebound_entry_fails": rebound_entry(r, rb, tech["overheat"], regime["label"], P),
             "atr_weight_cap": _r(atr_weight_cap(r, P), 4),
-            "raw": {k: r[k] for k in ("ret_5d", "ret_20d", "rsi14", "atr_pct", "close_pos", "vol_ratio_1d", "volume_ratio",
+            "raw": {k: r.get(k) for k in ("ret_5d", "ret_20d", "rsi14", "atr_pct", "close_pos", "vol_ratio_1d", "volume_ratio", "vol_20d",
                                       "ma20_gap", "chg_1d", "avg_trade_value_20d")},
         }
 
@@ -795,7 +859,8 @@ def score_day(d: date, *, features: dict | None = None, chips: dict | None = Non
                  "tech_health": to01(sum(tv) / len(tv)) if tv else None}
         _, drop = _news_weights(W, mode)
         score = _weighted(parts, W, drop)
-        n_trend_ok = sum(1 for m in mem if not m["eligibility_fails"] and not m["trend_entry_fails"])
+        n_trend_ok = sum(1 for m in mem if not m["eligibility_fails"] and not m["trend_entry_fails"]
+                         and not m["chips_buy_fails"])
         industries.append({"sub_industry": s, "n_members": len(cs), "n_scored": len(mem),
                            "ret_20d": _r(sub_r20[s], 4), "ret_5d": _r(sub_r5[s], 4),
                            "rs20": _r(rs20[s], 4), "rs5": _r(rs5[s], 4),
@@ -808,7 +873,7 @@ def score_day(d: date, *, features: dict | None = None, chips: dict | None = Non
 
     # AIMomentumScore 與超跌反彈排序分數（B4、B4.4）
     SW = S["stock_score"]["weights"]
-    RW = S["rebound"]["rank_weights"]
+    RW = (S.get("rebound") or {}).get("rank_weights") or {"rebound": 1.0}
     for c, st in stocks.items():
         parts = {"tech": to01(st["tech"]["score"]), "news": to01(st["news_score"]),
                  "chips": to01(st["chips"]["score"]), "industry": ind_score.get(st["sub_industry"]),
@@ -820,37 +885,25 @@ def score_day(d: date, *, features: dict | None = None, chips: dict | None = Non
                   "risk": parts["risk"]}
         _, drop = _news_weights(RW, mode)
         st["rebound_rank"] = _r(_weighted(rparts, RW, drop)) if st["rebound"]["score"] > 0 else None
-        st["trend_ok"] = not st["eligibility_fails"] and not st["trend_entry_fails"]
-        st["rebound_ok"] = not st["eligibility_fails"] and not st["rebound_entry_fails"]
+        st["tier"] = assign_tier(st, rows[c], P)
+        st["trend_ok"] = st["tier"] == "A"
+        st["rebound_ok"] = False                    # 超跌反彈股已刪除（選股設計 v2.2）
 
     return {"date": d.isoformat(), "params_version": {"strategy": S.get("version"),
                                                       "technical": P.technical.get("version"),
                                                       "risk": P.risk.get("version")},
-            "news_mode": mode, "news_status": news_status, "regime": regime, "taiex_ret_20d": _r(taiex20, 4), "taiex_ret_5d": _r(taiex5, 4),
+            "news_mode": mode, "news_status": news_status, "market_above_ma20": market_ok, "regime": regime, "taiex_ret_20d": _r(taiex20, 4), "taiex_ret_5d": _r(taiex5, 4),
             "industries": industries, "stocks": stocks, "mops_negative": mops, "notes": notes}
 
 
 def select_industries(res: dict, P: Params | None = None) -> dict:
-    """B2 的入選規則：依產業動能排名取前 n_main 個、且通過買進門檻的趨勢股 ≥ min_trend_stocks 的子產業；
-    第 max_rank_search 名內仍不滿時，允許趨勢股只有 3 檔的子產業補上（暫定 T4）。"""
+    """B2 的入選規則（選股設計 v2.2）：依產業動能排名取前 n_main 個，不設門檻（V2）；
+    名額不足由三層遞補補足（B3），不再因合格股票不足而跳過子產業。"""
     P = P or load_params()
-    I = P.strategy["industry"]
-    n, need, lim = I["n_main"], I["min_trend_stocks"], I["max_rank_search"]
+    n = P.strategy["industry"]["n_main"]
     ranked = [it for it in res["industries"] if it["score"] is not None]
-    chosen = [it["sub_industry"] for it in ranked if it["n_trend_eligible"] >= need][:n]
-    relaxed = []
-    if len(chosen) < n and I.get("allow_three_after_search"):
-        for it in ranked[:lim]:
-            if len(chosen) >= n:
-                break
-            if it["sub_industry"] not in chosen and it["n_trend_eligible"] >= need - 1:
-                chosen.append(it["sub_industry"])
-                relaxed.append(it["sub_industry"])
-    order = {it["sub_industry"]: it["rank"] for it in ranked}
-    chosen.sort(key=lambda s: order[s])
-    return {"selected": chosen, "relaxed_to_three": relaxed,
-            "skipped": [it["sub_industry"] for it in ranked[:lim]
-                        if it["sub_industry"] not in chosen]}
+    chosen = [it["sub_industry"] for it in ranked[:n]]
+    return {"selected": chosen, "relaxed_to_three": [], "skipped": []}
 
 
 def save_scores(res: dict, out_dir: str | None = None) -> str:

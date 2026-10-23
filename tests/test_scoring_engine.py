@@ -28,7 +28,7 @@ def fake_scores():
                      "parts": {"rs20": 80.0, "rs5": 70.0, "chips": 55.0, "tech_health": 60.0}})
     for k, c in enumerate(codes):
         sub = f"S{k % 6}"
-        stocks[c] = {"code": c, "name": c, "sub_industry": sub, "ai_momentum": 80.0 - k, "trend_ok": True,
+        stocks[c] = {"code": c, "name": c, "sub_industry": sub, "ai_momentum": 80.0 - k, "trend_ok": True, "tier": "A",
                      "rebound_ok": False, "rebound_rank": None, "eligibility_fails": [], "trend_entry_fails": [],
                      "tech": {"score": 60.0, "overheat": 0.0, "adx_coef": 1.0}, "chips": {"score": 20.0},
                      "risk": {"score": 70.0}, "ai_parts": {"industry": 80.0},
@@ -68,7 +68,8 @@ def test_strategy_file_saved_with_roles_and_selection(env, monkeypatch):
     assert res.exit_code == run_all.EXIT_PRIMARY
     s = json.loads((env / "state/strategy_2026-10-23.json").read_text(encoding="utf-8"))
     assert s["weekly"]["selected"] == [f"S{i}" for i in range(6)]
-    assert len(s["planned"]["2026-10-27"]) == 24 and set(s["planned"]["2026-10-27"].values()) == {"trend"}
+    assert len(s["planned"]["2026-10-27"]) == 24 and set(s["planned"]["2026-10-27"].values()) == {"main", "main+best"}
+    assert len(s["weekly"]["best"]) == 2                     # 全池最佳 2 檔記在每週紀錄，非調整日沿用（U16）
 
 
 def test_scoring_unavailable_without_features_falls_back(env, monkeypatch):

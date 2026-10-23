@@ -36,7 +36,9 @@ PX = {"A1": 100.0, "A2": 100.0, "A3": 100.0, "B1": 100.0, "2330": 1000.0, "X9": 
 
 def test_params_loaded_from_strategy_yaml():
     th = sc.load_thresholds()
-    assert th == TH          # 10/21 的 params/strategy.yaml；數值改了這個測試要跟著改
+    # 10/23 的 params/strategy.yaml（選股設計 v2.3：2330 上限改為 10%）；數值改了這個測試要跟著改。
+    # 其他測試沿用 TH（2330 = 20%）的合約範例，不受影響。
+    assert th == {**TH, "stock_cap_overrides": {"2330": 0.10}}
 
 
 def test_contract_sample_passes(sample):
