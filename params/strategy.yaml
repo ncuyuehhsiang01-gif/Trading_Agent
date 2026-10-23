@@ -6,12 +6,12 @@
 version: "2026-10-23"
 
 industry:                       # B2 每週產業動能（IndustryMomentumScore，0–100）
-  weights:                      # U1 未回覆：依公式（RS20 = 0.15）
-    rs20: 0.15
+  weights:                      # U1（策略組 10/23）：依表格權重
+    rs20: 0.10
     rs5: 0.15
     news: 0.20
     chips: 0.15
-    tech_health: 0.35
+    tech_health: 0.40
   n_main: 6                     # 主力子產業數；不設動能門檻（V2）
   demote:                       # B9 每週降碼（A10）
     rank_cutoff: 6              # 前 6 名維持正常
@@ -132,7 +132,7 @@ exits:                          # B8 停損與出場（A10）
   trail_k: 2.0                  # 移動停損 = 進場後最高收盤 − 2.0 × ATR14；不收緊、不放寬（S5）
   chips_exit_max: -20           # 籌碼總分 < −20 → 出場（每日，U7）
   ma20_break_days: 2            # 連續 2 個交易日收盤 < MA20 → 出場（暫定 W3）
-  max_hold_days: 20             # 持有超過 20 個交易日：仍是主力前 4 名或全池最佳 → 續抱並重算，否則出場（暫定 W4）
+  max_hold_days: null           # W4（策略組 10/23）不採用持有 20 日出場；填數字（例如 20）才啟用：持有滿 N 個交易日，仍是主力前 4 名或全池最佳 → 重新計時，否則出場
 
 news:                           # B10（B13 讀 heat_weights、item_weights）
   mode: "shadow"                # off／shadow／on；10/23 晚 shadow（只記錄）、10/24 彩排 on、開賽依 news_report 決定

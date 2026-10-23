@@ -7,7 +7,7 @@
    移動停損 = max(昨日移動停損, 最高收盤 − 2.0 × ATR14)。
 3. 籌碼分數 < −20 → SELL_ALL（U10）。
 4. 連續 2 日收盤跌破 MA20 → SELL_ALL（W3）。
-5. 持有滿 20 個交易日：仍是主力子產業前 4 名或全池最佳 → 重新計時；否則 SELL_ALL（W4）。
+5. 持有滿 N 個交易日（`exits.max_hold_days`；W4 策略組不採用 → null 不檢查）：仍是主力子產業前 4 名或全池最佳 → 重新計時；否則 SELL_ALL。
 6. MOPS 重大負面 → SELL_ALL。
 7. 個股漲價超過上限（10%）→ 隔日 TRIM 回上限（C9）。
 
@@ -226,7 +226,7 @@ def daily_exits(positions: dict, scores: dict, state: dict, prev_close: dict[str
         if nb >= X["ma20_break_days"]:
             plan.sells[c] = f"連續 {nb} 日收盤跌破 MA20（W3 暫定）"
             continue
-        if d is not None and o.get("hold_start"):
+        if d is not None and X.get("max_hold_days") and o.get("hold_start"):
             try:
                 hs = date.fromisoformat(o["hold_start"])
             except ValueError:

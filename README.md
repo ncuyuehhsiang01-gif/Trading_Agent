@@ -444,7 +444,7 @@ cd <專案路徑>\Trading_Agent
 ## 8. 測試
 
 ```powershell
-pytest                          # 全部（10/23 `a/structure-v22`：443 passed、6 skipped）
+pytest                          # 全部（10/23 `a/structure-v22`：446 passed、6 skipped）
 pytest tests/test_m1.py -v      # 只跑 M1 驗證器整合檢查
 ```
 

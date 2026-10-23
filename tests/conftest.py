@@ -6,6 +6,20 @@ import config
 
 
 @pytest.fixture(autouse=True)
+def _fixture_calendar(request, monkeypatch):
+    """共用情境（tests/fixtures/contracts/ 等）是以「10/23 為交易日」建的；10/23 颱風臨時休市加進
+    trade_holidays.csv 後，除了 test_trade_calendar.py（測真實日曆）以外，測試一律用建情境當時的日曆。"""
+    if request.node.fspath.basename == "test_trade_calendar.py":
+        yield
+        return
+    import trade_calendar
+    monkeypatch.setattr(config, "HOLIDAYS_PATH", "tests/fixtures/trade_holidays_fixture.csv")
+    trade_calendar._load_holidays.cache_clear()
+    yield
+    trade_calendar._load_holidays.cache_clear()
+
+
+@pytest.fixture(autouse=True)
 def _isolate_etf_holdings(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "ETF_HOLDINGS_DIR", str(tmp_path / "_etf_holdings_empty"))
 

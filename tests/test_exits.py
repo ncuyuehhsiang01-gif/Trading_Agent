@@ -101,8 +101,21 @@ def test_stop_chips_and_ma20_exits():
     assert plan.keep == {"E"} and not plan.warnings
 
 
+def test_hold_expiry_disabled_by_default():
+    """W4 不採用：max_hold_days = null → 不檢查持有天數。"""
+    assert P.strategy["exits"]["max_hold_days"] is None
+    pos = {"B": {"stop": 1.0, "hold_start": D.isoformat()}}
+    scores = scores_of([st("B", "S1", 10)] + [st(f"X{i}", "S1", 50 + i) for i in range(4)], {"S1": 1})
+    plan = ex.daily_exits(pos, scores, _state({"B": 1000}), {"B": 100.0}, P, mops={}, d=date(2026, 12, 31),
+                          main_subs=["S1"], best=[])
+    assert "B" not in plan.sells
+
+
 def test_hold_20_days_expires_unless_still_top():
-    """10/28 起算 20 個交易日 → 11/25；仍為主力前 4 名或全池最佳 → 重新計時，否則出場（W4）。"""
+    """啟用時（max_hold_days = 20）：10/28 起算 20 個交易日 → 11/25；仍為主力前 4 名或全池最佳 → 重新計時，否則出場。"""
+    import copy
+    P = copy.deepcopy(globals()["P"])
+    P.strategy["exits"]["max_hold_days"] = 20
     d = date(2026, 11, 25)
     assert ex.trade_days_between(D, d) == 20
     pos = {c: {"stop": 1.0, "hold_start": D.isoformat()} for c in ("A", "B", "C")}
