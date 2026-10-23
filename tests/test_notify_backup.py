@@ -30,6 +30,15 @@ def test_send_writes_log_without_webhook(tmp_path, monkeypatch):
     assert "測試訊息" in (tmp_path / "notify.log").read_text(encoding="utf-8")
 
 
+def test_send_prefix_marks_machine(tmp_path, monkeypatch):
+    """NOTIFY_PREFIX：兩台電腦送到同一個頻道時，備援電腦的通知開頭加標示。"""
+    monkeypatch.setattr(config, "NOTIFY_LOG_PATH", str(tmp_path / "notify.log"))
+    monkeypatch.setattr(notify, "_webhook", lambda: None)
+    monkeypatch.setenv("NOTIFY_PREFIX", "[B備援]")
+    notify.send("晚上完成")
+    assert "[B備援] 晚上完成" in (tmp_path / "notify.log").read_text(encoding="utf-8")
+
+
 def test_backup_copies_new_and_changed_only(tmp_path):
     root, dest = tmp_path / "repo", tmp_path / "bk"
     (root / "data" / "official").mkdir(parents=True)

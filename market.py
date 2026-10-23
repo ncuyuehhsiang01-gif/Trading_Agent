@@ -112,27 +112,75 @@ def download(end: date) -> dict[str, pd.Series]:
     return out
 
 
-def parse_taiex_mi_index(js: dict) -> float | None:
-    """TWSE MI_INDEX（type=IND）回應 → 發行量加權股價指數收盤；找不到回傳 None。"""
-    tables = (js or {}).get("tables") or []
+TAIEX_NAME = "發行量加權股價指數"
+
+
+def _to_float(v) -> float | None:
+    try:
+        x = float(str(v).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return None
+    return x if x > 0 else None
+
+
+def parse_taiex_mi_index(js, d: date | None = None) -> float | None:
+    """TWSE MI_INDEX（rwd 的 tables／fields＋data，或 OpenAPI 的 list of dict）→ 發行量加權股價指數收盤；找不到回傳 None。
+
+    OpenAPI 只有最新一天：有日期欄位且不是 d → None。
+    """
+    if isinstance(js, list):                       # OpenAPI exchangeReport/MI_INDEX
+        for r in js:
+            if not isinstance(r, dict):
+                continue
+            name = next((v for k, v in r.items() if "指數" in k and "收盤" not in k and isinstance(v, str)), "")
+            if str(name).strip() != TAIEX_NAME:
+                continue
+            day = next((v for k, v in r.items() if "日期" in k or k.lower() == "date"), None)
+            if d is not None and day:
+                digits = "".join(ch for ch in str(day) if ch.isdigit())
+                want = {d.strftime("%Y%m%d"), f"{d.year - 1911}{d:%m%d}"}
+                if digits not in want:
+                    return None
+            return next((_to_float(v) for k, v in r.items() if "收盤" in k), None)
+        return None
+    js = js or {}
+    tables = js.get("tables") or []
     if not tables and js.get("fields") and js.get("data"):
         tables = [{"fields": js["fields"], "data": js["data"]}]
     for t in tables:
         f = [str(x) for x in (t.get("fields") or [])]
-        ci = next((i for i, x in enumerate(f) if "收盤指數" in x), None)
+        ci = next((i for i, x in enumerate(f) if "收盤" in x), None)
         for row in t.get("data") or []:
-            if row and str(row[0]).strip() == "發行量加權股價指數":
-                i = ci if ci is not None else 1
-                try:
-                    return float(str(row[i]).replace(",", ""))
-                except (ValueError, IndexError):
-                    return None
+            cells = [str(c).strip() for c in row]
+            if TAIEX_NAME not in cells:
+                continue
+            k = cells.index(TAIEX_NAME)
+            if ci is not None and ci < len(row):
+                v = _to_float(row[ci])
+                if v:
+                    return v
+            for c in row[k + 1:]:                     # 沒有欄名時取名稱後第一個數字
+                v = _to_float(c)
+                if v:
+                    return v
     return None
 
 
-def fetch_taiex_close(d: date) -> float | None:
+def fetch_taiex_close(d: date, notes: list[str] | None = None) -> tuple[float | None, str | None]:
+    """依序試 config.TWSE_INDEX_URLS，回傳 (收盤, 實際網址)；都失敗回傳 (None, None)，原因寫進 notes。"""
     import data_official as do
-    return parse_taiex_mi_index(do._get_any(config.TWSE_INDEX_URL.format(yyyymmdd=d.strftime("%Y%m%d"))))
+    for url in config.TWSE_INDEX_URLS:
+        u = url.format(yyyymmdd=d.strftime("%Y%m%d"))
+        try:
+            v = parse_taiex_mi_index(do._get_any(u), d)
+            if v:
+                return v, u
+            if notes is not None:
+                notes.append(f"{u} 找不到 {d} 的{TAIEX_NAME}")
+        except Exception as e:
+            if notes is not None:
+                notes.append(f"{u} 失敗：{str(e)[:150]}")
+    return None, None
 
 
 def load_history() -> pd.Series | None:
@@ -159,13 +207,17 @@ def ensure_taiex(d: date, series: dict, notes: list[str], fetch_close=None) -> b
         series["taiex"] = t
         return False
     try:
-        close = (fetch_close or fetch_taiex_close)(d)
+        if fetch_close is not None:
+            close, url = fetch_close(d), None
+        else:
+            close, url = fetch_taiex_close(d, notes)
     except Exception as e:
         notes.append(f"MI_INDEX TAIEX 抓取失敗：{e}")
-        close = None
+        close, url = None, None
     if close is None:
         series["taiex"] = t
         return False
+    series["_taiex_url"] = url
     series["taiex"] = pd.concat([t, pd.Series([close], index=[pd.Timestamp(d)])])
     notes.append(f"TAIEX {d} 收盤 {close} 取自 TWSE MI_INDEX（yfinance 尚未更新）")
     return True
@@ -185,7 +237,10 @@ def build(d: date, series: dict[str, pd.Series] | None = None, fetch_close=None)
     used_mi = ensure_taiex(d, series, pre_notes, fetch_close)
     if "taiex" not in series:
         raise RuntimeError("抓不到 TAIEX（^TWII、taiex_history.csv、MI_INDEX 都沒有）")
-    data = compute(d, series["taiex"], series.get("nasdaq"), series.get("sox"))
+    try:
+        data = compute(d, series["taiex"], series.get("nasdaq"), series.get("sox"))
+    except StaleDataError as e:
+        raise StaleDataError(f"{e}（{'；'.join(pre_notes)}）" if pre_notes else str(e)) from None
     notes = pre_notes + [f"{k} 抓不到，{k}_ret_1d 留空" for k in ("nasdaq", "sox") if data[f"{k}_ret_1d"] is None]
     if data["taiex_vol_pct_252"] is None:
         notes.append("TAIEX 歷史不足約半年，taiex_vol_pct_252 留空")
@@ -201,7 +256,7 @@ def build(d: date, series: dict[str, pd.Series] | None = None, fetch_close=None)
              "fetched_at": fetched}]
     if used_mi:
         srcs.append({"authority": "twse", "name": "TWSE 每日收盤行情（MI_INDEX）發行量加權股價指數",
-                     "url": config.TWSE_INDEX_URL.format(yyyymmdd=d.strftime("%Y%m%d")),
+                     "url": series.get("_taiex_url") or config.TWSE_INDEX_URLS[0].format(yyyymmdd=d.strftime("%Y%m%d")),
                      "content_as_of": f"{d.isoformat()}T{config.OFFICIAL_CONTENT_TIME}:00+08:00", "fetched_at": fetched})
     with open(src_path, "w", encoding="utf-8") as f:
         json.dump(srcs, f, ensure_ascii=False, indent=2)
@@ -218,7 +273,21 @@ def main(argv: list[str] | None = None) -> int:
 
     ap = argparse.ArgumentParser(description="市場層資料（B11）")
     ap.add_argument("--date", help="計算日 YYYY-MM-DD；預設為最近一個已收盤交易日")
+    ap.add_argument("--probe-taiex", metavar="YYYY-MM-DD", help="測試 TAIEX 收盤的每個官方網址")
     args = ap.parse_args(argv)
+    if args.probe_taiex:
+        import data_official as do
+        x = date.fromisoformat(args.probe_taiex)
+        for url in config.TWSE_INDEX_URLS:
+            u = url.format(yyyymmdd=x.strftime("%Y%m%d"))
+            print(f"\n{u}")
+            try:
+                js = do._get_any(u)
+                print(f"  回應：{type(js).__name__}，{list(js.keys())[:8] if isinstance(js, dict) else len(js)}")
+                print(f"  {TAIEX_NAME}：{parse_taiex_mi_index(js, x)}")
+            except Exception as e:
+                print(f"  失敗：{e}")
+        return 0
     d = date.fromisoformat(args.date) if args.date else default_date()
     print(f"計算 {d} 的市場層資料 …")
     try:

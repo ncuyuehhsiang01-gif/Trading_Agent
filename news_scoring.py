@@ -301,6 +301,13 @@ def is_quota_error(e: Exception) -> bool:
     return "429" in t or "RESOURCE_EXHAUSTED" in t or "quota" in t.lower()
 
 
+def is_fatal_error(e: Exception) -> bool:
+    """再試也不會好的錯誤：預付額度用完（402）、金鑰無效或沒有權限（400 API_KEY_INVALID、401、403）、模型不存在（404）。"""
+    t = str(e)
+    return any(k in t for k in ("402", "PAYMENT_REQUIRED", "API_KEY_INVALID", "API key not valid", "401", "UNAUTHENTICATED",
+                                "403", "PERMISSION_DENIED", "404", "NOT_FOUND"))
+
+
 def is_transient_error(e: Exception) -> bool:
     """模型暫時忙碌或逾時（503 UNAVAILABLE、500、逾時）：等一下再試通常會好。"""
     t = str(e)
@@ -389,14 +396,15 @@ def load_days_with_news(d: date, code_today: set[str]) -> dict[str, int]:
 # ----------------------------------------------------------------------
 
 def _deadline(now: datetime, d: date) -> datetime:
-    """晚上排程：d 當天 NEWS_SCORE_DEADLINE（19:36）前要寫完；其他時間只限總秒數。"""
+    """晚上排程：d 當天 NEWS_SCORE_DEADLINE（22:14）前要寫完；其他時間只限總秒數。"""
     budget = now + timedelta(seconds=config.NEWS_SCORE_MAX_SEC)
     h, m = (int(x) for x in config.NEWS_SCORE_DEADLINE.split(":"))
     hard = datetime(d.year, d.month, d.day, h, m, tzinfo=TZ)
     return min(budget, hard) if now < hard else budget
 
 
-def build(d: date | None = None, llm=None, now: datetime | None = None, params: dict | None = None) -> dict:
+def build(d: date | None = None, llm=None, now: datetime | None = None, params: dict | None = None,
+          max_sec: float | None = None) -> dict:
     """計算 d 日新聞分數並存檔（P-A18、⑥）。llm：測試時傳入假的函式（prompt → 文字）。"""
     started = now or now_taipei()
     d = d or started.date()
@@ -446,6 +454,8 @@ def build(d: date | None = None, llm=None, now: datetime | None = None, params: 
             todo.append(ev)
     cache_hits = len(events) - len(todo) - skipped
     deadline = _deadline(started if now else now_taipei(), d)
+    if max_sec is not None:                         # scripts/daily.py 依收集剩餘時間給的上限
+        deadline = min(deadline, (started if now else now_taipei()) + timedelta(seconds=max(0, max_sec)))
     n_calls, in_chars, out_chars, failed_events = 0, 0, 0, []
     batch_size = config.NEWS_LLM_BATCH
     quota_stop, quota_waited, last_call = False, False, 0.0
@@ -480,6 +490,10 @@ def build(d: date | None = None, llm=None, now: datetime | None = None, params: 
                         continue
                     quota_stop = True                         # 再遇到就停止，剩下的事件留給下次（快取會保留已評分的）
                     notes.append("LLM 額度用完（429 RESOURCE_EXHAUSTED），本次停止評分；已評分的存在快取，下次只評剩下的")
+                    break
+                if is_fatal_error(e):                         # 402 預付額度用完、金鑰無效、模型不存在：重試沒用，直接停止
+                    quota_stop = True
+                    notes.append(f"LLM 無法使用（額度用完、金鑰或模型錯誤），本次停止評分：{str(e)[:160]}")
                     break
                 attempt += 1
                 notes.append(f"LLM 第 {attempt} 次失敗（{len(batch)} 個事件）：{str(e)[:120]}")
@@ -601,11 +615,12 @@ def main(argv: list[str] | None = None) -> int:
         pass
     ap = argparse.ArgumentParser(description="新聞量化（B13）")
     ap.add_argument("--date", help="收集日 YYYY-MM-DD；預設今天（台北時間）")
+    ap.add_argument("--max-sec", type=float, help="最多花幾秒送 LLM（時間到就停止，已評的寫出、狀態 partial）")
     args = ap.parse_args(argv)
     d = date.fromisoformat(args.date) if args.date else None
     t0 = time.time()
     try:
-        res = build(d)
+        res = build(d, max_sec=args.max_sec)
     except Exception as e:
         print(f"失敗：{e}")
         return 1

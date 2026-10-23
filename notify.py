@@ -27,21 +27,28 @@ def _p(rel) -> Path:
     return p if p.is_absolute() else ROOT / p
 
 
-def _webhook() -> str | None:
-    url = os.environ.get("NOTIFY_WEBHOOK_URL")
-    if url:
-        return url.strip()
+def _env(key: str) -> str | None:
+    v = os.environ.get(key)
+    if v:
+        return v.strip()
     env = ROOT / ".env"
     if env.exists():
         for line in env.read_text(encoding="utf-8-sig").splitlines():
-            if line.strip().startswith("NOTIFY_WEBHOOK_URL="):
+            if line.strip().startswith(key + "="):
                 v = line.split("=", 1)[1].strip().strip('"')
                 return v or None
     return None
 
 
+def _webhook() -> str | None:
+    return _env("NOTIFY_WEBHOOK_URL")
+
+
 def send(text: str) -> bool:
     """寫 log，並在有 webhook 時送出；送出失敗不會 raise。回傳是否送出成功（沒有 webhook 視為 True）。"""
+    prefix = _env("NOTIFY_PREFIX")          # 選填：區分是哪一台電腦送的（例：B 的備援資料夾填「[B備援]」）
+    if prefix:
+        text = f"{prefix} {text}"
     p = _p(config.NOTIFY_LOG_PATH)
     p.parent.mkdir(parents=True, exist_ok=True)
     with open(p, "a", encoding="utf-8") as f:

@@ -10,18 +10,26 @@ prompt 後重產（最多 config.ETF_DOC_MAX_TRIES 次）。人工只能審閱�
 輸出：
     output/ETF說明文件_<TEAM_ID>.docx    把內容填進官方 .docx 範本（templates/etf_doc_template.docx，玉山 AI 競技場
                                           「參考文件下載專區」原檔）的表格，其他文字一律不加，格式與官方要求相同
-    logs/etf_doc_<時間>.json              每次的 prompt、回覆、檢查結果、宣告的因子與 model_version（審查證據）
+    output/ETF說明文件_<TEAM_ID>.pdf     上面那份 docx 由程式轉成 PDF（後台只收 PDF、5 MB 內；A-N37）。轉檔依序試
+                                          ① Microsoft Word（Windows，經 PowerShell 呼叫，不需另裝套件）
+                                          ② LibreOffice（soffice）③ reportlab 直接畫同樣的三列表格（中文字型取自
+                                          Windows 微軟正黑體／新細明體等）；人工不改字
+    logs/etf_doc_<時間>.json              每次的 prompt、回覆、檢查結果、宣告的因子、model_version 與 PDF 轉檔方式（審查證據）
 
 用法：python etf_doc.py                  呼叫 LLM 產生內容並寫 docx
       python etf_doc.py --from-log       不呼叫 LLM：用最近一次通過檢查的 logs/etf_doc_*.json 重新寫 docx
       python etf_doc.py --template 其他範本.docx
+      python etf_doc.py --from-log --pdf-engine reportlab   指定 PDF 轉檔方式（auto／word／soffice／reportlab；預設 auto）
 字數計算：去掉空白後的字元數（中英文、數字、標點都算 1 字）。
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import shutil
+import subprocess
 import sys
 import time
 from datetime import datetime
@@ -154,6 +162,161 @@ def build_docx(doc: dict, out: Path) -> None:
     d.save(str(out))
 
 
+PDF_ENGINES = ("word", "soffice", "reportlab")
+FONT_CANDIDATES = (                       # (路徑, ttc 子字型)；只用 TrueType 外框的字型（reportlab 不支援 CFF）
+    (r"C:\Windows\Fonts\kaiu.ttf", 0),     # 標楷體（官方範本用的字型）
+    (r"C:\Windows\Fonts\msjh.ttc", 0),     # 微軟正黑體
+    (r"C:\Windows\Fonts\mingliu.ttc", 0),  # 細明體／新細明體
+    ("/usr/share/fonts/truetype/arphic/uming.ttc", 0),
+    ("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc", 0),
+    ("/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf", 0),
+)
+
+
+def _pdf_word(src: Path, out: Path) -> None:
+    """Windows：用 PowerShell 開 Word 另存 PDF（路徑經環境變數傳入，避免中文與引號問題）。"""
+    if sys.platform != "win32":
+        raise RuntimeError("不是 Windows")
+    ps = shutil.which("powershell") or shutil.which("pwsh")
+    if not ps:
+        raise RuntimeError("找不到 PowerShell")
+    script = ("$ErrorActionPreference='Stop'; $w = New-Object -ComObject Word.Application; $w.Visible = $false; "
+              "$w.DisplayAlerts = 0; try { $d = $w.Documents.Open($env:ETF_DOC_IN, $false, $true); "
+              "$d.ExportAsFixedFormat($env:ETF_DOC_OUT, 17); $d.Close($false) } finally { $w.Quit() }")
+    env = dict(os.environ, ETF_DOC_IN=str(src.resolve()), ETF_DOC_OUT=str(out.resolve()))
+    r = subprocess.run([ps, "-NoProfile", "-NonInteractive", "-Command", script], env=env, capture_output=True,
+                       timeout=config.ETF_DOC_PDF_TIMEOUT_SEC)
+    if r.returncode != 0:
+        raise RuntimeError("Word 轉檔失敗：" + (r.stderr or r.stdout or b"").decode("utf-8", "replace")[-300:])
+
+
+def _pdf_soffice(src: Path, out: Path) -> None:
+    exe = shutil.which("soffice") or shutil.which("libreoffice")
+    for c in (r"C:\Program Files\LibreOffice\program\soffice.exe", r"C:\Program Files (x86)\LibreOffice\program\soffice.exe"):
+        if not exe and Path(c).exists():
+            exe = c
+    if not exe:
+        raise RuntimeError("找不到 LibreOffice（soffice）")
+    tmp = out.parent / "_pdf_tmp"
+    tmp.mkdir(parents=True, exist_ok=True)
+    r = subprocess.run([exe, "--headless", "--convert-to", "pdf", "--outdir", str(tmp), str(src)], capture_output=True,
+                       timeout=config.ETF_DOC_PDF_TIMEOUT_SEC)
+    made = tmp / (src.stem + ".pdf")
+    if r.returncode != 0 or not made.exists():
+        raise RuntimeError("LibreOffice 轉檔失敗：" + (r.stderr or r.stdout or b"").decode("utf-8", "replace")[-300:])
+    os.replace(made, out)
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _cjk_font() -> tuple[str, bool]:
+    """回傳 (字型名稱, 是否含英文字母)。不含英文字母的字型（例：Droid Sans Fallback），英數字改用 Helvetica。"""
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+    for i, (path, idx) in enumerate(FONT_CANDIDATES):
+        if Path(path).exists():
+            try:
+                f = TTFont(f"ETFDocCJK{i}", path, subfontIndex=idx)
+                pdfmetrics.registerFont(f)
+                cmap = getattr(f.face, "charToGlyph", {}) or {}
+                return f.fontName, all(ord(c) in cmap for c in "AIETF0123456789")
+            except Exception:
+                continue
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont   # 最後手段：不內嵌字型（閱讀器需有中文字型）
+    pdfmetrics.registerFont(UnicodeCIDFont("MSung-Light"))
+    return "MSung-Light", True
+
+
+def _markup(text: str, latin_ok: bool) -> str:
+    from xml.sax.saxutils import escape
+    s = escape(text)
+    if latin_ok:
+        return s
+    return re.sub(r"[!-~]+(?: +[!-~]+)*", lambda m: f'<font face="Helvetica">{m.group(0)}</font>', s)
+
+
+def _labels_from(src: Path) -> tuple[dict, str]:
+    """左欄文字與頁首照 docx（官方範本）原樣；讀不到就用預設標籤、無頁首。"""
+    labels, header = dict(LABELS), ""
+    try:
+        from docx import Document
+        d = Document(str(src))
+        header = "".join(p.text for p in d.sections[0].header.paragraphs).strip()
+        for t in d.tables:
+            for row in t.rows:
+                first = row.cells[0].text.strip()
+                for k, label in LABELS.items():
+                    if label.replace(" ", "") in first.replace(" ", ""):
+                        labels[k] = first
+    except Exception:
+        pass
+    return labels, header
+
+
+def _pdf_reportlab(src: Path, out: Path, doc: dict) -> None:
+    """不靠 Office：照官方範本畫頁首與三列表格（A4、標楷體、左欄底色與字色同範本），內容與 docx 完全相同。"""
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import cm
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
+    font, latin_ok = _cjk_font()
+    st = ParagraphStyle("c", fontName=font, fontSize=11, leading=17, wordWrap="CJK")
+    st_lab = ParagraphStyle("l", parent=st, fontSize=9.5, leading=14, textColor=colors.HexColor("#1F4E79"))
+    labels, header = _labels_from(src)
+    rows = [[Paragraph(_markup(labels[k], latin_ok), st_lab), Paragraph(_markup(doc[k], latin_ok), st)]
+            for k in ("name", "theme", "philosophy")]
+    width = 18.03 * cm                       # 範本表格寬 1797050＋4695190 EMU
+    margin = (A4[0] - width) / 2
+    t = Table(rows, colWidths=[width * 0.2768, width * 0.7232], rowHeights=[None, None, None])
+    t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.5, colors.black), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                           ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#F2F6FA")),
+                           ("TOPPADDING", (0, 0), (-1, -1), 8), ("BOTTOMPADDING", (0, 0), (-1, -1), 8)]))
+
+    def page(canvas, _doc):
+        if header:
+            canvas.setFont(font, 12)
+            canvas.drawCentredString(A4[0] / 2, A4[1] - 1.5 * cm - 12, header)
+
+    pdf = SimpleDocTemplate(str(out), pagesize=A4, leftMargin=margin, rightMargin=margin, topMargin=2.54 * cm,
+                            bottomMargin=2.54 * cm, title=doc["name"], author=str(config.TEAM_ID))
+    pdf.build([t], onFirstPage=page, onLaterPages=page)
+
+
+def pdf_text(path: Path) -> str:
+    """PDF 抽出的文字（測試與轉檔後核對用；沒有 pypdf 時回傳空字串）。"""
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        return ""
+    return "".join((pg.extract_text() or "") for pg in PdfReader(str(path)).pages)
+
+
+def to_pdf(src: Path, out: Path, doc: dict, engine: str = "auto") -> tuple[str, list[str]]:
+    """docx → PDF，回傳 (使用的方式, 失敗紀錄)。都失敗或超過 5 MB 時 raise。"""
+    order = PDF_ENGINES if engine == "auto" else (engine,)
+    if engine != "auto" and engine not in PDF_ENGINES:
+        raise ValueError(f"不支援的 PDF 轉檔方式：{engine}")
+    notes = []
+    for e in order:
+        try:
+            if out.exists():
+                out.unlink()
+            if e == "word":
+                _pdf_word(src, out)
+            elif e == "soffice":
+                _pdf_soffice(src, out)
+            else:
+                _pdf_reportlab(src, out, doc)
+            if not out.exists() or out.stat().st_size == 0:
+                raise RuntimeError("沒有產生 PDF")
+            if out.stat().st_size > config.ETF_DOC_PDF_MAX_BYTES:
+                raise RuntimeError(f"PDF {out.stat().st_size:,} bytes 超過 5 MB")
+            return e, notes
+        except Exception as ex:
+            notes.append(f"{e}：{str(ex)[:300]}")
+    raise RuntimeError("PDF 轉檔全部失敗：" + "；".join(notes))
+
+
 def latest_log() -> tuple[dict, str, Path]:
     """最近一次通過檢查的 logs/etf_doc_*.json → (內容, model_version, 檔案)。"""
     for p in sorted(_p("logs").glob("etf_doc_*.json"), reverse=True):
@@ -166,7 +329,8 @@ def latest_log() -> tuple[dict, str, Path]:
     raise RuntimeError("logs/ 裡沒有通過檢查的 etf_doc 紀錄，請先執行 python etf_doc.py")
 
 
-def run(template: str | None = None, ask=None, model_version: str | None = None, from_log: bool = False) -> dict:
+def run(template: str | None = None, ask=None, model_version: str | None = None, from_log: bool = False,
+        pdf: str = "auto") -> dict:
     template = template or (str(_p(config.ETF_DOC_TEMPLATE)) if _p(config.ETF_DOC_TEMPLATE).exists() else None)
     if from_log:
         doc, mv, src = latest_log()
@@ -179,13 +343,22 @@ def run(template: str | None = None, ask=None, model_version: str | None = None,
     used_template = bool(template) and fill_template(Path(template), doc, out)
     if not used_template:
         build_docx(doc, out)
+    pdf_out, pdf_engine, pdf_notes = out.with_suffix(".pdf"), None, []
+    if pdf and pdf != "none":
+        try:
+            pdf_engine, pdf_notes = to_pdf(out, pdf_out, doc, pdf)
+        except Exception as e:
+            pdf_notes = [str(e)]
     log_dir = _p("logs")
     log_dir.mkdir(parents=True, exist_ok=True)
     log = log_dir / f"etf_doc_{now_taipei():%Y%m%d_%H%M%S}.json"
     log.write_text(json.dumps({"generated_at": now_taipei().isoformat(), "model_version": mv, "result": doc,
-                               "template": template if used_template else None, "tries": tries},
+                               "template": template if used_template else None, "tries": tries,
+                               "pdf": {"file": str(pdf_out) if pdf_engine else None, "engine": pdf_engine,
+                                       "bytes": pdf_out.stat().st_size if pdf_engine else None, "notes": pdf_notes}},
                               ensure_ascii=False, indent=2), encoding="utf-8")
-    return {"file": str(out), "log": str(log), "doc": doc, "tries": len(tries), "template_used": used_template}
+    return {"file": str(out), "log": str(log), "doc": doc, "tries": len(tries), "template_used": used_template,
+            "pdf": str(pdf_out) if pdf_engine else None, "pdf_engine": pdf_engine, "pdf_notes": pdf_notes}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -196,9 +369,11 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="ETF 投資策略說明文件（B15）")
     ap.add_argument("--template", help="官方 .docx 範本路徑（預設 config.ETF_DOC_TEMPLATE）")
     ap.add_argument("--from-log", action="store_true", help="不呼叫 LLM，用最近一次通過檢查的紀錄重寫 docx")
+    ap.add_argument("--pdf-engine", default="auto", choices=("auto", *PDF_ENGINES, "none"),
+                    help="PDF 轉檔方式（預設 auto：Word → LibreOffice → reportlab；none = 不轉 PDF）")
     args = ap.parse_args(argv)
     try:
-        res = run(args.template, from_log=args.from_log)
+        res = run(args.template, from_log=args.from_log, pdf=args.pdf_engine)
     except Exception as e:
         print(f"失敗：{e}")
         return 1
@@ -210,7 +385,15 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  理念（{nchar(d['philosophy'])} 字）：{d['philosophy']}")
     print(f"  因子：{'、'.join(d['factors'])}")
     print(f"  紀錄：{res['log']}")
-    return 0
+    if res["pdf"]:
+        kb = Path(res["pdf"]).stat().st_size / 1024
+        print(f"  PDF（{res['pdf_engine']}，{kb:,.0f} KB，後台上限 5 MB）→ {res['pdf']}")
+        return 0
+    if args.pdf_engine == "none":
+        return 0
+    print(f"  PDF 失敗：{'；'.join(res['pdf_notes'])}")
+    print("  → 請 pip install -r requirements.txt（含 reportlab）後執行 python etf_doc.py --from-log 重轉（不花 LLM 額度）")
+    return 1
 
 
 if __name__ == "__main__":

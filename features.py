@@ -42,6 +42,8 @@
   最後一根 K 棒（A-N32）：yfinance 還沒有計算日的 K 棒時，用官方價量 data/official/<d>.csv 的 OHLCV 補上
     （yfinance 還原價以最新一天為基準，最新一天的還原比例 = 1，所以官方未還原價可以直接接上）；
     大盤用 data/market/taiex_history.csv（market.py 已用 MI_INDEX 補上）。
+  yfinance 整個失敗時（10/22 晚上 B 本機 DNS 錯誤、Yahoo 回「possibly delisted」）：改用上一次成功下載存的
+    日線快取 data/features/bars_cache.pkl，缺的交易日逐日用官方價量補上（快取最多可補 config.FEATURE_CACHE_MAX_DAYS 天）。
   定義補充（A-N27）：
     volume_ratio 的分母（20 日均量）包含計算日當天，分子（5 日均量）也包含當天。
     high_60d 是近 60 個交易日（含當天）的最高「最高價」（還原權值），不是最高收盤價。
@@ -463,6 +465,70 @@ def _log(d: date, result: dict, error: str = "") -> None:
                     len(result.get("missing", [])), " ".join(result.get("missing", [])), error])
 
 
+def cache_path() -> Path:
+    return _p(config.FEATURES_DIR) / "bars_cache.pkl"
+
+
+def save_bars_cache(bars: dict[str, pd.DataFrame]) -> None:
+    import pickle
+    p = cache_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    with open(tmp, "wb") as f:
+        pickle.dump(bars, f)
+    tmp.replace(p)
+
+
+def load_bars_cache() -> dict[str, pd.DataFrame] | None:
+    import pickle
+    p = cache_path()
+    if not p.exists():
+        return None
+    try:
+        with open(p, "rb") as f:
+            return pickle.load(f)
+    except Exception:
+        return None
+
+
+def get_bars(d: date, universe: list[dict]) -> tuple[dict[str, pd.DataFrame], list[str]]:
+    """yfinance 日線；失敗或大多數股票沒有資料時改用快取＋官方價量逐日補。回傳 (bars, notes)。"""
+    import data_official as do
+    from trade_calendar import trade_dates_between
+    notes: list[str] = []
+    bars, err = None, None
+    try:
+        bars = do.run_with_timeout(download, config.YF_TIMEOUT_SEC, universe, end=d, what="yfinance 日線下載")
+    except Exception as e:
+        err = str(e)
+    n_ok = sum(1 for u in universe if bars and u["code"] in bars)
+    if bars is not None and n_ok >= 0.8 * len(universe):
+        try:
+            save_bars_cache(bars)
+        except Exception as e:
+            notes.append(f"日線快取存檔失敗：{e}")
+        return bars, notes
+    cache = load_bars_cache()
+    if not cache:
+        raise RuntimeError(f"yfinance 日線下載失敗（{err or f'只有 {n_ok} 檔有資料'}），也沒有日線快取")
+    ts = pd.Timestamp(d)
+    cache = {k: v[v.index <= ts] for k, v in cache.items()}
+    last = max((v.index[-1].date() for v in cache.values() if len(v)), default=None)
+    gap = trade_dates_between(last, d)[1:] if last else []
+    if len(gap) > config.FEATURE_CACHE_MAX_DAYS:
+        raise RuntimeError(f"yfinance 失敗，日線快取停在 {last}，距 {d} 有 {len(gap)} 個交易日，超過可補的 "
+                           f"{config.FEATURE_CACHE_MAX_DAYS} 天")
+    filled = []
+    for x in gap:
+        off = load_official_bars(x)
+        if off:
+            fill_last_bar(x, cache, off, load_taiex_close(x))
+            filled.append(x.isoformat())
+    notes.append(f"yfinance 失敗（{err or f'只有 {n_ok} 檔有資料'}）→ 改用日線快取（到 {last}），"
+                 f"以官方價量補 {len(filled)} 天（{', '.join(filled) or '無'}）")
+    return cache, notes
+
+
 def build(d: date, bars: dict[str, pd.DataFrame] | None = None) -> dict:
     """計算 d 日特徵表並存檔（P-A2）。
 
@@ -471,11 +537,11 @@ def build(d: date, bars: dict[str, pd.DataFrame] | None = None) -> dict:
     """
     universe = load_universe()
     try:
+        cache_notes: list[str] = []
         if bars is None:
-            import data_official as do
-            bars = do.run_with_timeout(download, config.YF_TIMEOUT_SEC, universe, end=d, what="yfinance 日線下載")
+            bars, cache_notes = get_bars(d, universe)
         fetched_at = now_taipei()
-        pre_notes = fill_last_bar(d, bars, load_official_bars(d), load_taiex_close(d))
+        pre_notes = cache_notes + fill_last_bar(d, bars, load_official_bars(d), load_taiex_close(d))
         official = load_official_ohlc(d)
         rows, missing, notes = build_rows(d, universe, bars, official)
         notes = pre_notes + notes

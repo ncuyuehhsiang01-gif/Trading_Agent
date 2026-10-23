@@ -297,3 +297,25 @@ def test_fill_last_bar_from_official():
     universe = [{"code": "2330", "market": "上市"}, {"code": "2317", "market": "上市"}]
     rows, missing, _ = ft.build_rows(D, universe, bars)              # 補完後不再 StaleDataError
     assert missing == [] and rows[0]["chg_1d"] is not None
+
+
+def test_yfinance_failure_uses_cache_and_official(tmp_path, monkeypatch):
+    """yfinance 整個失敗：用上次的日線快取，缺的交易日用官方價量逐日補。"""
+    monkeypatch.setattr(config, "FEATURES_DIR", str(tmp_path / "features"))
+    monkeypatch.setattr(config, "OFFICIAL_DIR", str(tmp_path / "official"))
+    monkeypatch.setattr(config, "MARKET_DIR", str(tmp_path / "market"))
+    universe = [{"code": "2330", "market": "上市"}]
+    prev = date(2026, 10, 13)
+    ft.save_bars_cache({"2330": _bars(end=prev)})
+    (tmp_path / "official").mkdir()
+    (tmp_path / "official" / "2026-10-14.csv").write_text(
+        "code,market,close,trade_volume,trade_value,vwap,open,high,low\n2330,上市,200,1000,200000,200,199,201,198\n",
+        encoding="utf-8")
+    monkeypatch.setattr(ft, "download", lambda u, end=None: {})
+    bars, notes = ft.get_bars(D, universe)
+    assert bars["2330"].index[-1].date() == D and bars["2330"]["Close"].iloc[-1] == 200
+    assert any("日線快取" in n for n in notes)
+    # 成功下載時會更新快取
+    monkeypatch.setattr(ft, "download", lambda u, end=None: {"2330": _bars()})
+    bars2, notes2 = ft.get_bars(D, universe)
+    assert notes2 == [] and ft.load_bars_cache()["2330"].index[-1].date() == D
