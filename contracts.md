@@ -173,7 +173,7 @@ code,date,foreign_net_5d,foreign_net_20d,trust_net_5d,trust_net_20d,dealer_net_5
 
 ### 新聞分數 `data/news_scores/{d}.csv`、`{d}_items.jsonl`、`{d}.meta.json`（P-A18，v1.7；B13 `news_scoring.py`）
 
-`d` = 收集日，與特徵檔同一天（晚上版 T-1 = d 讀 `{d}`）。cutoff = min(執行時間, d 的 `config.NEWS_SCORE_CUTOFF` 19:05)。
+`d` = 收集日，與特徵檔同一天（晚上版 T-1 = d 讀 `{d}`）。cutoff = min(執行時間, d 的 `config.NEWS_SCORE_CUTOFF` 22:00)（10/23 起排程改 22:00）。
 csv 只在完成時寫出（先寫暫存檔再改名）；LLM 全部失敗 → 只寫 meta（`status = failed`）並刪掉同一天較早的 csv。
 csv 不存在或 meta `status = failed` → A 端新聞權重 0。
 
@@ -202,7 +202,7 @@ csv 不存在或 meta `status = failed` → A 端新聞權重 0。
    （`prompts/news.md` 的 sha1 前 10 碼）、`input_tokens`、`output_tokens`（10/22 起用 `llm.ask` 的實際 token 數，`tokens_estimated = false`；拿不到時以字數 ÷ 2 估算、`true`）、`seconds`（執行秒數）、
    `n_llm_calls`、`cache_hits`、`h2_enabled`，另有 `n_articles`、`n_events`、`n_skipped_events`、`n_failed_events`、`news_mode`。
 - 快取 `data/news_scores/cache/<content_hash>.json`（標題＋摘要＋`prompt_version`＋`model_version`），重跑結果相同；計數歷史 `data/news_stats/{d}.json`。
-- 排程：`scripts/collect_daily.bat` 在 `news_collect.py` 之後執行；晚上 19:36（`config.NEWS_SCORE_DEADLINE`）後不再送 LLM，未評分的事件 → `partial`。
+- 排程：10/23 起由 `scripts/daily.py`（`daily_evening.bat` 22:00、`daily_morning.bat` 08:05）在 `news_collect.py` 之後執行（只有晚上版評分），以收集剩餘時間當 `--max-sec`；晚上 22:14（`config.NEWS_SCORE_DEADLINE`）後也不再送 LLM，未評分的事件 → `partial`。
 - 範例檔：`tests/fixtures/contracts/news_scores_sample.csv`、`news_items_sample.jsonl`。
 
 ### 除權息 `data/corp_actions/{d}.csv` 與 `.sources.json`（B-N24，v1.7；B12 `corp_actions.py`）

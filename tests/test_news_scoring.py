@@ -118,7 +118,7 @@ def test_build_outputs_and_cache(env):
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+08:00", t["published_at"])
     meta = json.loads((out / f"{D}.meta.json").read_text(encoding="utf-8"))
     assert meta["status"] == "ok" and meta["model_version"] == "fake-1" and meta["h2_enabled"] is False
-    assert meta["cutoff"] == "2026-10-20T19:05:00+08:00" and meta["n_llm_calls"] == 1
+    assert meta["cutoff"] == "2026-10-20T19:15:00+08:00" and meta["n_llm_calls"] == 1
     first = (out / f"{D}.csv").read_text(encoding="utf-8")
     llm2 = FakeLLM()
     ns.build(D, llm=llm2, now=NOW, params=PRM)                      # 第二次：全部命中快取，結果相同
@@ -244,3 +244,20 @@ def test_failed_run_keeps_earlier_scores(env):
     assert (out / f"{D}.csv").read_text(encoding="utf-8") == before
     assert json.loads((out / f"{D}.meta.json").read_text(encoding="utf-8"))["status"] == "ok"
     assert (out / f"{D}.failed.meta.json").exists()
+
+
+def test_fatal_402_stops_immediately(env, monkeypatch):
+    """付費金鑰預付額度用完（402）或金鑰無效：重試沒用，第一次就停止，不浪費時間。"""
+    monkeypatch.setattr(config, "NEWS_LLM_BATCH", 1)
+    calls = {"n": 0}
+
+    def broke(prompt):
+        calls["n"] += 1
+        raise RuntimeError("402 PAYMENT_REQUIRED. Your prepayment credits are depleted.")
+
+    broke.model_version = "fake-1"
+    res = ns.build(D, llm=broke, now=NOW, params=PRM)
+    assert not res["ok"] and calls["n"] == 1
+    assert any("LLM 無法使用" in n for n in res["notes"])
+    assert ns.is_fatal_error(RuntimeError("400 INVALID_ARGUMENT API key not valid. API_KEY_INVALID"))
+    assert not ns.is_fatal_error(RuntimeError("503 UNAVAILABLE"))

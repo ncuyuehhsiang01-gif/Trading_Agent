@@ -179,7 +179,14 @@ BACKUP_SUBDIRS = ("data", "logs", "output", "state")   # 每日備份的資料�
 
 # ----- 下載時間上限（10/20 晚上 yfinance 卡住整個收集排程）-----
 YF_TIMEOUT_SEC = 240              # 每次 yfinance 下載的上限（秒）；逾時：特徵改用官方價量補最後一根、籌碼成交量改用官方、市場層改用 MI_INDEX
+DAILY_COLLECT_BUDGET_SEC = {"evening": 1200, "morning": 600}   # scripts/daily.py：收集（含新聞評分）最多花幾秒，之後一定跑 run_all
+FEATURE_CACHE_MAX_DAYS = 5        # yfinance 失敗時，日線快取最多用官方價量往後補幾個交易日
 TWSE_INDEX_URL = "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date={yyyymmdd}&type=IND&response=json"   # A-N32：TAIEX 收盤（發行量加權股價指數）
+TWSE_INDEX_URLS = (               # 依序試；OpenAPI 只有最新一天（日期不符會略過）；python market.py --probe-taiex 日期 實測
+    TWSE_INDEX_URL,
+    "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date={yyyymmdd}&type=MS&response=json",
+    "https://openapi.twse.com.tw/v1/exchangeReport/MI_INDEX",
+)
 
 # ----- B12 除權息（B-N24）-----
 CORP_ACTIONS_DIR = "data/corp_actions"   # ② 除權息 YYYY-MM-DD.csv 與 .sources.json
@@ -193,14 +200,14 @@ CORP_ACTIONS_SOURCES = [          # (名稱, authority, 網址)；{start}/{end} 
 
 # ----- B13 新聞量化（P-A18；H 的尺度為 B 暫定，N2 原文確認後調整）-----
 NEWS_STATS_DIR = "data/news_stats"    # H4 用的每日計數歷史（新聞分數放 config.NEWS_SCORES_DIR，A 定義）
-NEWS_SCORE_CUTOFF = "19:05"       # cutoff = min(現在, d 的這個時間)；晚上排程 19:10 收集後評分
-NEWS_SCORE_DEADLINE = "19:36"     # 晚上排程必須在這之前寫完 csv（run_evening 19:40）；之後的事件不再送 LLM（status = partial）
+NEWS_SCORE_CUTOFF = "22:00"       # cutoff = min(現在, d 的這個時間)；晚上排程 22:00 收集後評分（Kirito 10/23 改排程時間）
+NEWS_SCORE_DEADLINE = "22:14"     # 晚上排程必須在這之前寫完 csv（scripts/daily.py 接著跑 run_all）；之後的事件不再送 LLM（status = partial）
 NEWS_SCORE_MAX_SEC = 1500         # 其他時間每次最多執行秒數
 NEWS_EVENT_SIM = 0.5              # 同事件：標題字元 bigram Jaccard 相似度門檻（48 小時內）
 NEWS_EVENT_OVERLAP = 0.7          # 同事件：有共同代號時，較短標題的 bigram 有 7 成出現在另一則
 NEWS_LLM_BATCH = 30               # 每次 LLM 呼叫送幾個事件（免費額度每天次數有限，一批多送一點；10/22 實測每批約 7 千 token）
 NEWS_LLM_BUSY_WAIT_SEC = 30       # 503 模型忙碌時等幾秒再試同一批（不算重試次數）
-NEWS_LLM_BUSY_RETRIES = 6         # 整次執行最多因 503 額外等幾次（避免拖過 19:36）
+NEWS_LLM_BUSY_RETRIES = 6         # 整次執行最多因 503 額外等幾次（另有 scripts/daily.py 的 --max-sec 與 NEWS_SCORE_DEADLINE 22:14 保護）
 NEWS_LLM_MIN_INTERVAL_SEC = 7     # 兩次 LLM 呼叫至少間隔幾秒（免費額度約每分鐘 10 次）
 NEWS_LLM_QUOTA_WAIT_SEC = 65      # 第一次遇到 429 時等多久再試；第二次就停止（剩下的下次再評）
 NEWS_LLM_FILTER = True            # True：只送「有 103 檔代號」或「標題／摘要含下列關鍵字或 103 檔簡稱」的事件（省額度）
@@ -220,7 +227,11 @@ ETF_DOC_THEME_MAX = 50
 ETF_DOC_PHILOSOPHY_RANGE = (100, 300)
 ETF_DOC_MAX_TRIES = 3
 ETF_DOC_TEMPLATE = "templates/etf_doc_template.docx"   # 官方範本原檔（玉山 AI 競技場參考文件下載專區），不要修改
-ETF_DOC_FORBIDDEN = ("基本面", "估值", "本益比", "融資", "融券", "EPS", "ROE", "毛利率")   # 開賽版沒有的因子，不可宣告
+ETF_DOC_FORBIDDEN = ("基本面", "估值", "本益比", "融資", "融券", "EPS", "ROE", "毛利率",
+                     "超跌反彈", "24 至 30", "24至30", "24–30", "24-30")   # 開賽版沒有的因子與舊結構（選股設計 v2.2 刪超跌反彈、目標 26 檔），不可寫
+ETF_DOC_PDF_MAX_BYTES = 5 * 1024 * 1024   # 後台只收 PDF、5 MB 內（A-N37）
+ETF_DOC_PDF_TIMEOUT_SEC = 180          # Word／LibreOffice 轉檔逾時
+
 
 # ----- B7 新聞（P-A10）-----
 NEWS_DIR = "data/news"            # ② 新聞 YYYY-MM-DD.jsonl（檔名 = 抓取當天的日曆日）
