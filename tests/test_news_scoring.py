@@ -188,3 +188,59 @@ def test_filter_skips_unrelated_media(env):
     kw = tuple(config.NEWS_LLM_KEYWORDS)
     assert ns.needs_llm(evs["mops:1"], {"2330"}, kw)
     assert not ns.needs_llm(evs["udn:2"], {"2330"}, kw)          # Fed 新聞：沒有代號、沒有產業關鍵字 → 不送
+
+
+def test_uses_llm_ask_with_real_tokens(env, monkeypatch):
+    """A-N36：llm.ask 可用時改用它（temperature 0、逾時），meta 記實際 token 數。"""
+    import sys
+    import types
+    calls = []
+    fake = types.ModuleType("llm")
+    fake.MODEL = "gemini-test"
+
+    class Reply:
+        def __init__(self, text):
+            self.text, self.model, self.input_tokens, self.output_tokens = text, "gemini-test", 1000, 50
+
+    def ask(prompt, temperature=None, seed=None, json_mode=None, timeout_sec=None):
+        calls.append((temperature, timeout_sec))
+        return Reply(FakeLLM()(prompt))
+
+    fake.ask = ask
+    fake.ask_llm = lambda p: (_ for _ in ()).throw(AssertionError("不應呼叫 ask_llm"))
+    monkeypatch.setitem(sys.modules, "llm", fake)
+    res = ns.build(D, now=NOW, params=PRM)
+    assert res["ok"] and calls and calls[0] == (0.0, config.NEWS_LLM_TIMEOUT_SEC)
+    meta = json.loads((env / "news_scores" / f"{D}.meta.json").read_text(encoding="utf-8"))
+    assert meta["tokens_estimated"] is False and meta["input_tokens"] == 1000 * len(calls)
+    assert meta["model_version"] == "gemini-test" and meta["seconds"] is not None
+
+
+def test_busy_503_waits_and_retries(env):
+    """503 模型忙碌：等一下再試同一批，成功就不算失敗。"""
+    good = FakeLLM()
+    calls = {"n": 0}
+
+    def busy_once(prompt):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            raise RuntimeError("503 UNAVAILABLE. This model is currently experiencing high demand.")
+        return good(prompt)
+
+    busy_once.model_version = "fake-1"
+    res = ns.build(D, llm=busy_once, now=NOW, params=PRM)
+    assert res["ok"] and calls["n"] == 3
+
+
+def test_failed_run_keeps_earlier_scores(env):
+    """同一天先前已評分成功，之後的執行全部失敗（例：換模型 404）→ 保留先前的 csv 與 meta。"""
+    ns.build(D, llm=FakeLLM(), now=NOW, params=PRM)
+    out = env / "news_scores"
+    before = (out / f"{D}.csv").read_text(encoding="utf-8")
+    bad = FakeLLM(fail=True)
+    bad.model_version = "other-model"          # 換模型 → 快取對不上 → 全部要重評 → 全部失敗
+    res = ns.build(D, llm=bad, now=NOW, params=PRM)
+    assert not res["ok"] and any("保留同一天先前的分數" in n for n in res["notes"])
+    assert (out / f"{D}.csv").read_text(encoding="utf-8") == before
+    assert json.loads((out / f"{D}.meta.json").read_text(encoding="utf-8"))["status"] == "ok"
+    assert (out / f"{D}.failed.meta.json").exists()

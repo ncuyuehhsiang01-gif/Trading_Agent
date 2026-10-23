@@ -198,7 +198,9 @@ NEWS_SCORE_DEADLINE = "19:36"     # 晚上排程必須在這之前寫完 csv（r
 NEWS_SCORE_MAX_SEC = 1500         # 其他時間每次最多執行秒數
 NEWS_EVENT_SIM = 0.5              # 同事件：標題字元 bigram Jaccard 相似度門檻（48 小時內）
 NEWS_EVENT_OVERLAP = 0.7          # 同事件：有共同代號時，較短標題的 bigram 有 7 成出現在另一則
-NEWS_LLM_BATCH = 20               # 每次 LLM 呼叫送幾個事件（免費額度每分鐘次數有限，一批多送一點）
+NEWS_LLM_BATCH = 30               # 每次 LLM 呼叫送幾個事件（免費額度每天次數有限，一批多送一點；10/22 實測每批約 7 千 token）
+NEWS_LLM_BUSY_WAIT_SEC = 30       # 503 模型忙碌時等幾秒再試同一批（不算重試次數）
+NEWS_LLM_BUSY_RETRIES = 6         # 整次執行最多因 503 額外等幾次（避免拖過 19:36）
 NEWS_LLM_MIN_INTERVAL_SEC = 7     # 兩次 LLM 呼叫至少間隔幾秒（免費額度約每分鐘 10 次）
 NEWS_LLM_QUOTA_WAIT_SEC = 65      # 第一次遇到 429 時等多久再試；第二次就停止（剩下的下次再評）
 NEWS_LLM_FILTER = True            # True：只送「有 103 檔代號」或「標題／摘要含下列關鍵字或 103 檔簡稱」的事件（省額度）
@@ -206,16 +208,18 @@ NEWS_LLM_KEYWORDS = ("AI", "人工智慧", "半導體", "晶片", "晶圓", "IC"
                      "記憶體", "DRAM", "PCB", "載板", "散熱", "封裝", "封測", "CoWoS", "先進製程", "資料中心", "電源",
                      "光通訊", "矽光子", "網通", "交換器", "供應鏈", "電子")
 NEWS_LLM_RETRIES = 1              # 每批失敗重試次數
+NEWS_LLM_TIMEOUT_SEC = 120        # 每次 LLM 呼叫的上限（llm.ask）；逾時算失敗、重試一次
 NEWS_H1_PER_ARTICLE = 20          # H1 = min(100, 48 小時內篇數 × 20)（5 篇 = 100）
 NEWS_H3_PER_SOURCE = 25           # H3 = min(100, 不同來源數 × 25)（4 個來源 = 100）
 NEWS_H4_DAYS = 5                  # H4 = 近 5 天中有新聞的天數 ÷ 5 × 100
-NEWS_CHARS_PER_TOKEN = 2          # llm.ask_llm 不回傳 token 數，meta 以字數 ÷ 2 估算（tokens_estimated = true）
+NEWS_CHARS_PER_TOKEN = 2          # llm.ask 沒有回傳 token 數時（或測試），meta 以字數 ÷ 2 估算（tokens_estimated = true）
 
 # ----- B15 ETF 說明文件（官方範本：名稱 20 字內以「主動」開頭、主題 50 字內、理念 100～300 字）-----
 ETF_DOC_NAME_MAX = 20
 ETF_DOC_THEME_MAX = 50
 ETF_DOC_PHILOSOPHY_RANGE = (100, 300)
 ETF_DOC_MAX_TRIES = 3
+ETF_DOC_TEMPLATE = "templates/etf_doc_template.docx"   # 官方範本原檔（玉山 AI 競技場參考文件下載專區），不要修改
 ETF_DOC_FORBIDDEN = ("基本面", "估值", "本益比", "融資", "融券", "EPS", "ROE", "毛利率")   # 開賽版沒有的因子，不可宣告
 
 # ----- B7 新聞（P-A10）-----

@@ -6,7 +6,7 @@
     2 同事件分群 dup_of 串起來；其餘 48 小時內、標題字元 bigram Jaccard ≥ NEWS_EVENT_SIM，或有共同代號且
                  較短標題 ≥ NEWS_EVENT_OVERLAP 的 bigram 出現在另一則 → 合併；
                  主文 = 來源可信度最高（mops > cna > udn > yahoo_tw）、再取最早的一篇
-    3 LLM 理解   prompts/news.md（llm.ask_llm，A 維護）：影響哪些股票（103 檔內）、D、I、N、T、fact_type、60 字摘要；
+    3 LLM 理解   prompts/news.md（llm.ask，A 維護；temperature 0、每次呼叫上限 NEWS_LLM_TIMEOUT_SEC、回傳實際 token 數）：影響哪些股票（103 檔內）、D、I、N、T、fact_type、60 字摘要；
                  依內容雜湊快取在 data/news_scores/cache/（標題＋摘要＋prompt_version＋model_version），重跑結果相同
     4 量化       H1 = min(100, 48 小時內篇數（含重複）× NEWS_H1_PER_ARTICLE)
                  H2 = 熱度突增（params switches.h2 = false 時不計，權重依比例分給其他 H）
@@ -301,6 +301,12 @@ def is_quota_error(e: Exception) -> bool:
     return "429" in t or "RESOURCE_EXHAUSTED" in t or "quota" in t.lower()
 
 
+def is_transient_error(e: Exception) -> bool:
+    """模型暫時忙碌或逾時（503 UNAVAILABLE、500、逾時）：等一下再試通常會好。"""
+    t = str(e)
+    return any(k in t for k in ("503", "UNAVAILABLE", "500", "INTERNAL", "timed out", "Timeout", "timeout", "DEADLINE"))
+
+
 def needs_llm(ev: dict, codes103: set[str], keywords: tuple[str, ...]) -> bool:
     """額度有限時只送「有 103 檔代號」或「標題含產業關鍵字」的事件（config.NEWS_LLM_FILTER）。"""
     if set(ev["codes_hint"]) & codes103:
@@ -401,9 +407,21 @@ def build(d: date | None = None, llm=None, now: datetime | None = None, params: 
     codes103 = {u["code"] for u in universe}
     template = prompt_text()
     pv = prompt_version(template)
+    tok = {"in": 0, "out": 0, "real": False}
     if llm is None:
         import llm as llm_mod          # A 的 llm.py（唯讀）
-        ask, mv = llm_mod.ask_llm, getattr(llm_mod, "MODEL", "unknown")
+        mv = getattr(llm_mod, "MODEL", "unknown")
+        if hasattr(llm_mod, "ask"):    # A-N36：回傳實際 token 數、有逾時
+            def ask(prompt):
+                r = llm_mod.ask(prompt, temperature=0.0, seed=0, json_mode=True,
+                                timeout_sec=config.NEWS_LLM_TIMEOUT_SEC)
+                if r.input_tokens is not None:
+                    tok["real"] = True
+                    tok["in"] += r.input_tokens or 0
+                    tok["out"] += r.output_tokens or 0
+                return r.text
+        else:
+            ask = llm_mod.ask_llm
     else:
         ask, mv = llm, getattr(llm, "model_version", "test-llm")
     out_dir = scores_dir()
@@ -431,6 +449,7 @@ def build(d: date | None = None, llm=None, now: datetime | None = None, params: 
     n_calls, in_chars, out_chars, failed_events = 0, 0, 0, []
     batch_size = config.NEWS_LLM_BATCH
     quota_stop, quota_waited, last_call = False, False, 0.0
+    transient_left = config.NEWS_LLM_BUSY_RETRIES          # 整次執行最多因 503 額外等幾次
     sleep = time.sleep if now is None else (lambda s: None)       # 測試（傳入 now）時不等待
     for i in range(0, len(todo), batch_size):
         batch = todo[i:i + batch_size]
@@ -462,8 +481,12 @@ def build(d: date | None = None, llm=None, now: datetime | None = None, params: 
                     quota_stop = True                         # 再遇到就停止，剩下的事件留給下次（快取會保留已評分的）
                     notes.append("LLM 額度用完（429 RESOURCE_EXHAUSTED），本次停止評分；已評分的存在快取，下次只評剩下的")
                     break
-                attempt += 1                                  # API 錯誤、JSON 錯誤重試一次
-                notes.append(f"LLM 第 {attempt} 次失敗（{len(batch)} 個事件）：{str(e)[:200]}")
+                attempt += 1
+                notes.append(f"LLM 第 {attempt} 次失敗（{len(batch)} 個事件）：{str(e)[:120]}")
+                if is_transient_error(e) and transient_left > 0:  # 503 模型忙碌：等久一點再試，不算重試次數
+                    transient_left -= 1
+                    attempt -= 1
+                    sleep(config.NEWS_LLM_BUSY_WAIT_SEC)
         for ev in batch:
             if got is not None and ev["event_id"] in got:
                 results[ev["event_id"]] = got[ev["event_id"]]
@@ -474,17 +497,31 @@ def build(d: date | None = None, llm=None, now: datetime | None = None, params: 
     finished = now_taipei() if now is None else started
     meta = {"status": "ok", "cutoff": iso(cutoff), "started_at": iso(started), "finished_at": iso(finished),
             "model_version": mv, "prompt_version": pv,
-            "input_tokens": in_chars // config.NEWS_CHARS_PER_TOKEN, "output_tokens": out_chars // config.NEWS_CHARS_PER_TOKEN,
-            "tokens_estimated": True, "n_llm_calls": n_calls, "cache_hits": cache_hits, "h2_enabled": prm["h2"],
+            "input_tokens": tok["in"] if tok["real"] else in_chars // config.NEWS_CHARS_PER_TOKEN,
+            "output_tokens": tok["out"] if tok["real"] else out_chars // config.NEWS_CHARS_PER_TOKEN,
+            "tokens_estimated": not tok["real"], "seconds": None, "n_llm_calls": n_calls, "cache_hits": cache_hits, "h2_enabled": prm["h2"],
             "n_articles": len(items), "n_events": len(events), "n_skipped_events": skipped, "n_failed_events": len(failed_events),
             "news_mode": prm.get("mode")}
     meta_path = out_dir / f"{d}.meta.json"
     if events and failed_events and len(failed_events) == len(events) - skipped:
         meta["status"] = "failed"
+        meta["seconds"] = round((finished - started).total_seconds(), 1)
+        old_csv, old_meta = out_dir / f"{d}.csv", None
+        if meta_path.exists():
+            try:
+                old_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                old_meta = None
+        if old_csv.exists() and old_meta and old_meta.get("status") in ("ok", "partial"):
+            # 同一天先前已有成功或部分成功的分數（例：換模型測試、額度用完）→ 保留舊結果，失敗紀錄另存
+            fail_path = out_dir / f"{d}.failed.meta.json"
+            fail_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+            notes.append(f"{len(events)} 個事件全部評分失敗 → 保留同一天先前的分數（{old_meta.get('status')}），"
+                         f"失敗紀錄在 {fail_path.name}")
+            return {"ok": False, "missing": [], "files": [str(old_csv), str(fail_path)], "notes": notes, "n_total": 0}
         meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-        old = out_dir / f"{d}.csv"
-        if old.exists():
-            old.unlink()          # 避免 A 讀到同一天較早、不完整的分數
+        if old_csv.exists():
+            old_csv.unlink()      # 舊檔不是完成的結果 → 刪掉，避免 A 讀到
         notes.append(f"{len(events)} 個事件全部評分失敗 → 只寫 meta（status = failed），A 端新聞權重 0")
         return {"ok": False, "missing": sorted(codes103), "files": [str(meta_path)], "notes": notes, "n_total": 0}
     if failed_events:
@@ -540,6 +577,7 @@ def build(d: date | None = None, llm=None, now: datetime | None = None, params: 
         "articles_by_source": {s: sum(1 for it in items if it.get("source") == s) for s in sorted({it.get("source") for it in items})},
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     meta["finished_at"] = iso(now_taipei() if now is None else started)
+    meta["seconds"] = round((parse_ts(meta["finished_at"]) - started).total_seconds(), 1)
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     csv_path = out_dir / f"{d}.csv"
     tmp = csv_path.with_suffix(".csv.tmp")

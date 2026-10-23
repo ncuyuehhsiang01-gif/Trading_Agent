@@ -74,3 +74,17 @@ def test_main_writes_csv(fake_root):
     with open(out[0], encoding="utf-8-sig") as f:
         rows = list(csv.DictReader(f))
     assert rows[0]["date"] == d.isoformat() and rows[0]["exit_code"] == "0"
+
+
+def test_chain_uses_one_copy(fake_root):
+    """連續重播：同一個副本，第二天看得到第一天的輸出。"""
+    mod, root, d = fake_root
+    d2 = date(2026, 10, 21)
+    for sub, name in (("data/official", f"{d2}.csv"), ("data/features", f"{d2}.csv"), ("data/chips", f"{d2}.csv")):
+        (root / sub / name).write_text((root / sub / name.replace(str(d2), str(d))).read_text(encoding="utf-8"), encoding="utf-8")
+    (root / "data/market" / f"{d2}.json").write_text("{}", encoding="utf-8")
+    rows = mod.replay_chain([d2, d], keep=True)
+    assert [r["date"] for r in rows] == [str(d), str(d2)]
+    repo = Path(rows[-1]["notes"].split("副本保留在 ")[1])
+    assert len(list((repo / "output").glob("*.json"))) == 1 and repo.exists()
+    shutil.rmtree(repo.parent)

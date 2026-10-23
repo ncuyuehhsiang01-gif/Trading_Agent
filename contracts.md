@@ -199,7 +199,7 @@ csv 不存在或 meta `status = failed` → A 端新聞權重 0。
    - 同事件分群：`dup_of` 一律同事件；其餘 48 小時內標題相似（字元 bigram Jaccard ≥ 0.5，或有共同代號且較短標題 7 成以上相同）合併；兩則都是 MOPS 時不合併（每則公告獨立）；103 檔以外公司的 MOPS 公告不送 LLM；`config.NEWS_LLM_FILTER = True` 時，沒有 103 檔代號、標題摘要也沒有產業關鍵字或 103 檔簡稱的媒體新聞不送 LLM（省額度，計入 `n_skipped_events`）。
    - LLM 遇到 429（額度或頻率限制）：等 65 秒再試一次，再失敗就停止，本次 `partial`；已評分的事件在快取，下次只評剩下的。
 3. `{d}.meta.json`：`status`（`ok`／`partial`／`failed`）、`cutoff`、`started_at`、`finished_at`、`model_version`、`prompt_version`
-   （`prompts/news.md` 的 sha1 前 10 碼）、`input_tokens`、`output_tokens`（`llm.ask_llm` 不回傳用量，以字數 ÷ 2 估算，`tokens_estimated = true`）、
+   （`prompts/news.md` 的 sha1 前 10 碼）、`input_tokens`、`output_tokens`（10/22 起用 `llm.ask` 的實際 token 數，`tokens_estimated = false`；拿不到時以字數 ÷ 2 估算、`true`）、`seconds`（執行秒數）、
    `n_llm_calls`、`cache_hits`、`h2_enabled`，另有 `n_articles`、`n_events`、`n_skipped_events`、`n_failed_events`、`news_mode`。
 - 快取 `data/news_scores/cache/<content_hash>.json`（標題＋摘要＋`prompt_version`＋`model_version`），重跑結果相同；計數歷史 `data/news_stats/{d}.json`。
 - 排程：`scripts/collect_daily.bat` 在 `news_collect.py` 之後執行；晚上 19:36（`config.NEWS_SCORE_DEADLINE`）後不再送 LLM，未評分的事件 → `partial`。

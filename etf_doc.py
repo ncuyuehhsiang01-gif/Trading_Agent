@@ -4,14 +4,17 @@
     ETF 名稱    20 字內、只用中文或英文、開頭須為「主動」
     投資主題    50 字內
     投資理念    100～300 字
-內容由 AI Agent（llm.ask_llm，A 維護）依 prompts/etf_doc.md 產生；程式檢查字數與開頭，不符就把錯誤訊息附在
+內容由 AI Agent（llm.ask，A 維護）依 prompts/etf_doc.md 產生；程式檢查字數與開頭，不符就把錯誤訊息附在
 prompt 後重產（最多 config.ETF_DOC_MAX_TRIES 次）。人工只能審閱，不直接改字：要改就改 prompt 重產並重新 commit。
 
 輸出：
-    output/ETF說明文件_<TEAM_ID>.docx    有官方 .docx 範本（--template）就填入範本的表格；否則依範本版面自行產生
-    logs/etf_doc_<時間>.json              每次的 prompt、回覆、檢查結果與 model_version（審查證據）
+    output/ETF說明文件_<TEAM_ID>.docx    把內容填進官方 .docx 範本（templates/etf_doc_template.docx，玉山 AI 競技場
+                                          「參考文件下載專區」原檔）的表格，其他文字一律不加，格式與官方要求相同
+    logs/etf_doc_<時間>.json              每次的 prompt、回覆、檢查結果、宣告的因子與 model_version（審查證據）
 
-用法：python etf_doc.py [--template 範本.docx]
+用法：python etf_doc.py                  呼叫 LLM 產生內容並寫 docx
+      python etf_doc.py --from-log       不呼叫 LLM：用最近一次通過檢查的 logs/etf_doc_*.json 重新寫 docx
+      python etf_doc.py --template 其他範本.docx
 字數計算：去掉空白後的字元數（中英文、數字、標點都算 1 字）。
 """
 from __future__ import annotations
@@ -72,7 +75,12 @@ def generate(ask=None, model_version: str | None = None, max_tries: int | None =
     """呼叫 LLM 產生內容並檢查，回傳 (內容, 每次嘗試的紀錄, model_version)。全部不通過時 raise。"""
     if ask is None:
         import llm
-        ask, model_version = llm.ask_llm, getattr(llm, "MODEL", "unknown")
+        model_version = getattr(llm, "MODEL", "unknown")
+        if hasattr(llm, "ask"):                       # A-N36：固定 temperature 0、有逾時
+            def ask(prompt):
+                return llm.ask(prompt, temperature=0.0, seed=0, json_mode=True, timeout_sec=120).text
+        else:
+            ask = llm.ask_llm
     template = (ROOT / "prompts" / "etf_doc.md").read_text(encoding="utf-8")
     tries, feedback = [], ""
     for i in range(max_tries or config.ETF_DOC_MAX_TRIES):
@@ -129,12 +137,10 @@ def fill_template(template: Path, doc: dict, out: Path) -> bool:
 
 
 def build_docx(doc: dict, out: Path) -> None:
-    """沒有官方 .docx 範本時，依範本版面產生（標題、說明、三欄表格）。"""
+    """找不到官方範本時的備案：只有和官方範本相同的三列表格（不加其他文字）。"""
     from docx import Document
     from docx.shared import Pt
     d = Document()
-    d.add_heading("ETF 投資策略說明文件", level=1)
-    d.add_paragraph(f"隊伍代號：{config.TEAM_ID}")
     t = d.add_table(rows=3, cols=2)
     t.style = "Table Grid"
     for i, k in enumerate(("name", "theme", "philosophy")):
@@ -145,14 +151,28 @@ def build_docx(doc: dict, out: Path) -> None:
             for p in c.paragraphs:
                 for r in p.runs:
                     r.font.size = Pt(11)
-    d.add_paragraph("")
-    d.add_paragraph("主要選股因子：" + "、".join(doc.get("factors") or []))
-    d.add_paragraph("本文件內容由本隊 AI Agent 產生（程式 etf_doc.py、提示詞 prompts/etf_doc.md）。")
     d.save(str(out))
 
 
-def run(template: str | None = None, ask=None, model_version: str | None = None) -> dict:
-    doc, tries, mv = generate(ask, model_version)
+def latest_log() -> tuple[dict, str, Path]:
+    """最近一次通過檢查的 logs/etf_doc_*.json → (內容, model_version, 檔案)。"""
+    for p in sorted(_p("logs").glob("etf_doc_*.json"), reverse=True):
+        try:
+            j = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if j.get("result") and not validate(j["result"]):
+            return j["result"], j.get("model_version", "unknown"), p
+    raise RuntimeError("logs/ 裡沒有通過檢查的 etf_doc 紀錄，請先執行 python etf_doc.py")
+
+
+def run(template: str | None = None, ask=None, model_version: str | None = None, from_log: bool = False) -> dict:
+    template = template or (str(_p(config.ETF_DOC_TEMPLATE)) if _p(config.ETF_DOC_TEMPLATE).exists() else None)
+    if from_log:
+        doc, mv, src = latest_log()
+        tries = [{"from_log": str(src)}]
+    else:
+        doc, tries, mv = generate(ask, model_version)
     out_dir = _p(config.OUTPUT_DIR)
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / f"ETF說明文件_{config.TEAM_ID}.docx"
@@ -174,15 +194,17 @@ def main(argv: list[str] | None = None) -> int:
     except Exception:
         pass
     ap = argparse.ArgumentParser(description="ETF 投資策略說明文件（B15）")
-    ap.add_argument("--template", help="官方 .docx 範本路徑（沒有就自行產生版面）")
+    ap.add_argument("--template", help="官方 .docx 範本路徑（預設 config.ETF_DOC_TEMPLATE）")
+    ap.add_argument("--from-log", action="store_true", help="不呼叫 LLM，用最近一次通過檢查的紀錄重寫 docx")
     args = ap.parse_args(argv)
     try:
-        res = run(args.template)
+        res = run(args.template, from_log=args.from_log)
     except Exception as e:
         print(f"失敗：{e}")
         return 1
     d = res["doc"]
-    print(f"完成（第 {res['tries']} 次通過；{'已填入官方範本' if res['template_used'] else '自行產生版面'}）→ {res['file']}")
+    how = "沿用紀錄、未呼叫 LLM" if args.from_log else f"第 {res['tries']} 次通過"
+    print(f"完成（{how}；{'已填入官方範本' if res['template_used'] else '找不到官方範本，只寫三列表格'}）→ {res['file']}")
     print(f"  名稱（{nchar(d['name'])} 字）：{d['name']}")
     print(f"  主題（{nchar(d['theme'])} 字）：{d['theme']}")
     print(f"  理念（{nchar(d['philosophy'])} 字）：{d['philosophy']}")
