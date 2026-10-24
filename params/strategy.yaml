@@ -152,8 +152,8 @@ regime:                         # B11 F4 市場部分 → risk_on／neutral／ri
   risk_off_penalty: 10          # risk_off 時風險控管分數全體 −10（B8）
 
 llm:                            # A6 LLM 敘述與否決（方案 b'；10/21 規格，計畫 A3）
-  mode: "off"                   # 寫進 D-Plan 的版本：off（不用 LLM，直接走 scoring）／single（一次呼叫）／tools（工具版，尚未實作，暫同 single）
-                                #   10/21 先 off 合併；付費金鑰開通並實測後改 single（Kirito 決定）
+  mode: "single"                # 寫進 D-Plan 的版本：off（不用 LLM，直接走 scoring）／single（一次呼叫）／tools（工具版，尚未實作，暫同 single）
+                                #   10/25 付費金鑰開通並實測後改 single；LLM 失敗會自動改走 scoring；緊急停用改回 off
   shadow: "off"                 # 影子模式：off／tools（工具版完成後才有作用；只寫 logs/shadow/）
   veto_max: 3                   # 每天最多否決幾檔當日新買進（只刪不加；名額依配置規則遞補）
   rewrite: [market_view, industry, trade]   # LLM 改寫：市場判斷、子產業推論、當天有買賣的個股；續抱維持程式敘述（10/21 Kirito 決定）

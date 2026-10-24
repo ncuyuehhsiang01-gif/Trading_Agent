@@ -200,3 +200,21 @@ def test_prompt_only_sends_referenced_facts():
     assert agent_llm.prompt_fact_ids(plan, targets) == {"O_a", "O_b", "O_c"}
     prompt = agent_llm.build_prompt(plan, cfg, targets, None, agent_llm.prompt_template())
     assert "O_a｜" in prompt and "O_c｜" in prompt and "O_d｜" not in prompt and "O_e｜" not in prompt
+
+
+def test_unavailable_uses_main_module_class(monkeypatch):
+    """直接執行 run_all.py 時（run_all 是 __main__），_unavailable 要回傳 __main__ 的 SourceUnavailable，
+    run_all 才抓得到、不印 Traceback。"""
+    import sys
+    import types
+    import scoring_engine
+
+    class Fake(RuntimeError):
+        pass
+    main = types.ModuleType("__main__")
+    main.SourceUnavailable = Fake
+    monkeypatch.setitem(sys.modules, "__main__", main)
+    assert isinstance(agent_llm._unavailable("x"), Fake)
+    assert isinstance(scoring_engine._unavailable("x"), Fake)
+    monkeypatch.setitem(sys.modules, "__main__", types.ModuleType("__main__"))
+    assert isinstance(agent_llm._unavailable("x"), run_all.SourceUnavailable)
