@@ -39,6 +39,8 @@ prev_trade_date(d: date) -> date         # T 的前一個交易日（取收盤�
 - `now` 沒有時區時視為台北時間。
 - 例：2026-10-26（週一）光復節補假休市，所以週日 2026-10-25 20:00 → `next_trade_date` 回傳 2026-10-27；`prev_trade_date(2026-10-27)` 回傳 2026-10-23。
 - 休市日來自 `trade_holidays.csv`（TWSE 休市日 OpenAPI，`python trade_calendar.py --update` 更新）。
+- 颱風等臨時休市：當天以 `python trade_calendar.py --add-holiday YYYY-MM-DD` 補登到 `state/holidays_extra.csv`
+  （不進 git、兩台電腦都要做），之後由 B 以 PR 補進 `trade_holidays.csv`（A-N39）。
 
 ---
 
@@ -251,6 +253,10 @@ A 換算股數需要 T-1 收盤價時，仍依序使用官方價量 → DataPack
 `holdings` = `holdings[].shares > 0`（不含應收配股）。DataPack 存成 `state/datapack_<DataPack 的 trade_date>.json`
 （例：10/27 晚上下載、trade_date 10/28 → `datapack_2026-10-28.json`）。`account` 為 null（`missing` 含 `prev_settlement`）時不產出 ③，
 `ledger` 會 raise `DataPackNotReady`。
+官方下載的原始檔名 `DataPack_<編號>_<trade_date>.json` 直接放進 `state/` 也可以（A-N39）：找不到 `datapack_<日期>.json` 時，
+`ledger` 讀檔確認 `doc_type` 與 `trade_date` 相符才用，有多個時取 `generated_at` 最新的，notes 記下用了哪一個。
+DataPack 的結算日早於要結算的日期（官方尚未結算）時不使用：能自算就改用自算帳務（`reconciled = false`，notes 警告
+「DataPack 落後」，重新下載後重跑覆蓋），不能自算就 raise `DataPackNotReady`。
 
 選填欄位（往後加，讀取端不可假設一定存在）：
 

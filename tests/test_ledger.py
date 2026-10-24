@@ -216,3 +216,63 @@ def test_real_trial_datapack_not_ready():
     assert dp["team_id"] == "TEAM_11624" and dp["account"] is None
     with pytest.raises(ledger.DataPackNotReady, match="prev_settlement"):
         ledger.state_from_datapack(dp)
+
+
+# ======================================================================
+# A-N39：官方檔名、多個檔取最新、DataPack 落後一天
+# ======================================================================
+
+def _put_official_name(work, name, generated_at=None, trade_date=None):
+    dp = _json("datapack_sample.json")
+    if generated_at:
+        dp["generated_at"] = generated_at
+    if trade_date:
+        dp["trade_date"] = trade_date
+    (work / "state" / name).write_text(json.dumps(dp, ensure_ascii=False), encoding="utf-8")
+    return dp
+
+
+def test_settle_reads_official_filename(work):
+    """官方下載的原始檔名 DataPack_396_<trade_date>.json 不用改名也讀得到。"""
+    _setup_day(work, with_datapack=False)
+    _put_official_name(work, "DataPack_396_2026-10-28.json")
+    res = ledger.settle(T)
+    assert res["ok"] is True and res["state"]["source"] == "datapack"
+    assert any("DataPack_396_2026-10-28.json" in n for n in res["notes"])
+
+
+def test_official_filename_picks_latest_and_checks_content(work):
+    """多個檔取 generated_at 最新；內容的 trade_date 不符、不是 DataPack 的檔案略過；程式檔名優先。"""
+    _put_official_name(work, "DataPack_396_2026-10-28.json", "2026-10-27T18:58:18+08:00")
+    _put_official_name(work, "DataPack_396_2026-10-28 (1).json", "2026-10-27T21:37:00+08:00")
+    _put_official_name(work, "DataPack_396_2026-10-28 (2).json", "2026-10-27T23:00:00+08:00", trade_date="2026-10-29")
+    (work / "state" / "datapack_x_2026-10-28.json").write_text('{"doc_type": "D-Plan"}', encoding="utf-8")
+    notes = []
+    p = ledger.find_datapack(date(2026, 10, 28), notes)
+    assert p.name == "DataPack_396_2026-10-28 (1).json"
+    assert any("共 2 個" in n for n in notes) and sum("略過" in n for n in notes) == 2
+    shutil.copy(FIX / "datapack_sample.json", work / "state" / "datapack_2026-10-28.json")
+    assert ledger.find_datapack(date(2026, 10, 28)).name == "datapack_2026-10-28.json"
+
+
+def test_settle_datapack_behind_uses_self(work):
+    """DataPack 落後一天（結算日早於要結算的日期）：不直接失敗，改用自算帳務並警告；重新下載正確的後重跑覆蓋。"""
+    _setup_day(work, with_datapack=False)
+    dp = _json("datapack_sample.json")
+    dp["as_of_date"] = "2026-10-23"                     # 官方還沒結算 10/27
+    (work / "state" / "datapack_2026-10-28.json").write_text(json.dumps(dp), encoding="utf-8")
+    res = ledger.settle(T)
+    assert res["ok"] is False and res["state"]["source"] == "self" and "datapack" in res["missing"]
+    assert any(n.startswith("DataPack 落後") for n in res["notes"])
+    shutil.copy(FIX / "datapack_sample.json", work / "state" / "datapack_2026-10-28.json")
+    res2 = ledger.settle(T)
+    assert res2["ok"] is True and res2["state"]["source"] == "datapack"
+
+
+def test_settle_datapack_behind_without_self_is_not_ready(work):
+    """落後且無法自算（缺前一天帳務）→ DataPackNotReady，交給 run_all 重試／退回。"""
+    dp = _json("datapack_sample.json")
+    dp["as_of_date"] = "2026-10-23"
+    (work / "state" / "datapack_2026-10-28.json").write_text(json.dumps(dp), encoding="utf-8")
+    with pytest.raises(ledger.DataPackNotReady):
+        ledger.settle(T)

@@ -16,6 +16,11 @@
     simulate(prev_state, orders, official, d, ...) -> dict    自算帳務
     reconcile(state, self_state) -> list[str]                  交叉核對，回傳差異說明
 
+DataPack 檔名（A-N39）：程式名稱 state/datapack_<trade_date>.json；找不到時也接受官方下載的原始檔名
+state/DataPack_<編號>_<trade_date>.json（含瀏覽器重複下載加的「 (1)」），讀檔確認 doc_type 與 trade_date 相符才用，
+有多個時取 generated_at 最新的那個。DataPack 的結算日早於要結算的日期（官方還沒結算新的一天）時不使用，
+改用自算帳務並在 notes 警告，重新下載後重跑即可以 DataPack 為準覆蓋。
+
 命令列：python ledger.py --date 2026-10-27 [--datapack 檔案路徑]
 """
 from __future__ import annotations
@@ -23,6 +28,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import re
 import sys
 from datetime import date, datetime, time
 from pathlib import Path
@@ -58,6 +64,46 @@ def trade_date_after(d: date) -> date:
 def datapack_path(trade_date: date) -> Path:
     """DataPack 存檔位置；檔名日期 = DataPack 的 trade_date（要繳交的那一天）。"""
     return _p(config.DATAPACK_PATTERN.format(trade_date=_d(trade_date).isoformat()))
+
+
+def _gen_key(dp: dict) -> datetime:
+    try:
+        g = datetime.fromisoformat(str(dp.get("generated_at")).replace("Z", "+00:00"))
+        return g if g.tzinfo else g.replace(tzinfo=TZ)
+    except (TypeError, ValueError):
+        return datetime.min.replace(tzinfo=TZ)
+
+
+def find_datapack(trade_date: date, notes: list[str] | None = None) -> Path:
+    """找 trade_date 的 DataPack（A-N39）：先找 config.DATAPACK_PATTERN；沒有就找同一個資料夾裡官方原始檔名
+    DataPack_<編號>_<日期>.json（不分大小寫、可含「 (1)」），讀檔確認 doc_type == "DataPack" 且 trade_date 相符，
+    多個時取 generated_at 最新的。都沒有時回傳 config.DATAPACK_PATTERN 的路徑（不存在）。"""
+    notes = notes if notes is not None else []
+    p = datapack_path(trade_date)
+    if p.exists():
+        return p
+    td = _d(trade_date).isoformat()
+    pat = re.compile(rf"^datapack_.*{re.escape(td)}.*\.json$", re.I)
+    cands = []
+    for q in sorted(p.parent.glob("*.json")) if p.parent.exists() else []:
+        if q == p or not pat.match(q.name):
+            continue
+        try:
+            j = load_json(q)
+        except (OSError, ValueError) as e:
+            notes.append(f"略過 {q.name}：無法讀取（{str(e)[:80]}）")
+            continue
+        if not isinstance(j, dict) or j.get("doc_type") != "DataPack" or str(j.get("trade_date")) != td:
+            notes.append(f"略過 {q.name}：doc_type 或 trade_date 不是 DataPack {td}")
+            continue
+        cands.append((_gen_key(j), q.stat().st_mtime, q))
+    if not cands:
+        return p
+    cands.sort(key=lambda x: (x[0], x[1]))
+    best = cands[-1][2]
+    more = f"（共 {len(cands)} 個，取 generated_at 最新）" if len(cands) > 1 else ""
+    notes.append(f"使用官方檔名的 DataPack：{best.name}{more}")
+    return best
 
 
 def state_path(d: date) -> Path:
@@ -285,7 +331,7 @@ def settle(d: date, datapack: str | Path | dict | None = None, write: bool = Tru
     if isinstance(datapack, dict):
         dp = datapack
     else:
-        path = Path(datapack) if datapack else datapack_path(trade_date_after(d))
+        path = Path(datapack) if datapack else find_datapack(trade_date_after(d), notes)
         if path.exists():
             dp = load_json(path)
         else:
@@ -308,10 +354,23 @@ def settle(d: date, datapack: str | Path | dict | None = None, write: bool = Tru
         if official is None:
             missing.append(f"official_{d}")
 
+    dp_state = None
     if dp is not None:
-        state = state_from_datapack(dp)          # DataPackNotReady 直接往外丟
-        if state["as_of"] != d.isoformat():
-            raise ValueError(f"DataPack 的結算日是 {state['as_of']}，不是要結算的 {d}")
+        dp_state = state_from_datapack(dp)       # DataPackNotReady 直接往外丟
+        if dp_state["as_of"] < d.isoformat() and self_state is not None:
+            # A-N39：官方還沒結算 d（DataPack 落後）→ 不用這份，改用自算帳務；重新下載後重跑即可覆蓋
+            missing.append("datapack")
+            notes.append(f"DataPack 落後：結算日是 {dp_state['as_of']}，不是要結算的 {d}；暫用自算帳務"
+                         f"（reconciled = false），請稍後重新下載 DataPack 後重跑")
+            dp_state = None
+        elif dp_state["as_of"] < d.isoformat():
+            raise DataPackNotReady(f"DataPack 落後：結算日是 {dp_state['as_of']}，不是要結算的 {d}"
+                                   f"（官方尚未結算），請稍後重新下載")
+        elif dp_state["as_of"] != d.isoformat():
+            raise ValueError(f"DataPack 的結算日是 {dp_state['as_of']}，不是要結算的 {d}")
+
+    if dp_state is not None:
+        state = dp_state
         if self_state is not None:
             diffs = reconcile(state, self_state)
             state["self_check"] = {"ok": not diffs, "diffs": diffs}
@@ -320,7 +379,8 @@ def settle(d: date, datapack: str | Path | dict | None = None, write: bool = Tru
             notes.append("缺少前一天的帳務或當日官方價量，無法自算核對")
     elif self_state is not None:
         state = {k: v for k, v in self_state.items() if k not in ("skipped",)}
-        notes.append("DataPack 不存在，暫用自算帳務（reconciled = false）；下載 DataPack 後請重跑")
+        if not any(n.startswith("DataPack 落後") for n in notes):
+            notes.append("DataPack 不存在，暫用自算帳務（reconciled = false）；下載 DataPack 後請重跑")
     else:
         raise FileNotFoundError(f"無法結算 {d}：沒有 DataPack，也缺少自算所需的資料（{', '.join(missing)}）")
 
@@ -346,7 +406,8 @@ def settle(d: date, datapack: str | Path | dict | None = None, write: bool = Tru
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="每日帳務結算（B4）")
     ap.add_argument("--date", required=True, help="結算日 YYYY-MM-DD（下一份 D-Plan 的 T-1）")
-    ap.add_argument("--datapack", help="DataPack 檔案路徑；預設 state/datapack_<下一個交易日>.json")
+    ap.add_argument("--datapack", help="DataPack 檔案路徑；預設 state/datapack_<下一個交易日>.json，"
+                                       "沒有時找官方檔名 state/DataPack_*_<下一個交易日>.json")
     args = ap.parse_args(argv)
     try:
         res = settle(_d(args.date), args.datapack)

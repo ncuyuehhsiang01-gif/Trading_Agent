@@ -128,6 +128,7 @@ HISTORY_PERIOD = "3mo"            # 舊版 step1_fetch.py 使用（B5 後改用 
 # ----- B1 交易日曆 -----
 HOLIDAYS_PATH = "trade_holidays.csv"   # 休市日清單（進 git）；來源為 TWSE 休市日 OpenAPI，執行 python trade_calendar.py --update 更新
 TWSE_HOLIDAY_URL = "https://openapi.twse.com.tw/v1/holidaySchedule/holidaySchedule"
+HOLIDAYS_EXTRA_PATH = "state/holidays_extra.csv"   # 颱風等臨時休市的緊急補登（不進 git）：python trade_calendar.py --add-holiday YYYY-MM-DD
 
 # ----- B2 官方價量 -----
 TWSE_DAILY_URL = "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"            # 上市個股日收盤價量（只提供最新一天）

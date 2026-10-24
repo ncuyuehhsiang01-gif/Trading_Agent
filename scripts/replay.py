@@ -82,7 +82,7 @@ def make_copy(d: date, keep: bool) -> Path:
             if not p.is_file() or not m:
                 continue
             x = date.fromisoformat(m.group(1))
-            if (sub == "state" and x > d and not p.name.startswith("datapack_")) or (sub == "output" and x >= t):
+            if (sub == "state" and x > d and not p.name.lower().startswith("datapack_")) or (sub == "output" and x >= t):
                 p.unlink()
     return repo
 
