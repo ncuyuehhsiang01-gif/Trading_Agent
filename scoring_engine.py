@@ -138,43 +138,58 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
     official = ex.load_official(d)
     atr = {c: s["raw"].get("atr_pct") for c, s in scores["stocks"].items()}
     planned = (prev.get("planned") or {}).get(d.isoformat())
-    strat = ex.update_positions(prev, state, d, official, atr, planned, subs, P, corp=ex.load_corp_actions(d))
+    below = {c: (s["raw"].get("ma20_gap") is not None and s["raw"]["ma20_gap"] < 0) for c, s in scores["stocks"].items()}
+    strat = ex.update_positions(prev, state, d, official, atr, planned, subs, P, corp=ex.load_corp_actions(d),
+                                below_ma20=below)
     positions = strat["positions"]
 
     # 出場與每週調整
     plan = ex.ExitPlan()
     industries = None
+    weekly_run = False
+    best_prev = (strat.get("weekly") or {}).get("best")
     if holdings:
-        plan = ex.daily_exits(positions, scores, state, prev_close, P)
-        strat["weekly"] = ex.record_stops(strat.get("weekly") or {}, plan, positions)
-        selected = [v["sub_industry"] for v in al.pick(scores, P)[0]]
+        wk = strat.get("weekly") or {}
+        plan = ex.daily_exits(positions, scores, state, prev_close, P, d=d, main_subs=wk.get("selected"),
+                              best=best_prev)
+        strat["weekly"] = ex.record_stops(wk, plan, positions)
+        selected = scoring.select_industries(scores, P)["selected"]
         if ex.is_week_end(d) or not (strat.get("weekly") or {}).get("selected"):
+            weekly_run = True
+            best_prev = al.pick_best(scores, P, set(plan.sells) | veto)
             strat["weekly"] = ex.weekly_adjust(plan, positions, scores, state, strat.get("weekly") or {}, P,
-                                               selected, imap)
-            notes.append(f"每週調整（{d}）：本週主力子產業 {'、'.join(selected)}")
+                                               selected, imap, best=best_prev)
+            notes.append(f"每週調整（{d}）：本週主力子產業 {'、'.join(selected)}；全池最佳 {'、'.join(best_prev) or '無'}")
         industries = [s for s in strat["weekly"]["selected"] if s not in plan.demoted]
-    # 超過 30 檔（T12）：先把降碼子產業中 AIMomentumScore 最低的續抱股改為賣出（只賣到不超過為止）
-    if holdings:
-        prelim = al.pick(scores, P, plan.keep, set(plan.sells) | veto, fixed=industries,
-                         kept_roles={c: (positions.get(c) or {}).get("role", "trend") for c in plan.keep})[0]
-        n_new = sum(len(v["trend"]) + (1 if v.get("rebound") else 0) for v in prelim)
-        over = len(plan.keep) + n_new - P.strategy["holdings"]["total_max"]
+    kept_roles = {c: (positions.get(c) or {}).get("role", "main") for c in plan.keep}
+    total_max = P.strategy["holdings"]["total_max"]
+    for _ in range(40):
+        try:
+            a = al.allocate(scores, state, prev_close, P, keep=plan.keep if holdings else None,
+                            exclude=set(plan.sells) | veto, etf_holdings=etf_holdings, industries=industries,
+                            kept_roles=kept_roles, trim_to={c: tw for c, (tw, _) in plan.trims.items()},
+                            weekly=weekly_run, best=best_prev, max_total=10 ** 6)
+        except al.InsufficientCandidates as e:
+            raise _unavailable(f"配置失敗：{e}")
+        over = len(a.shares) - total_max
+        if over <= 0 or not holdings:
+            break
+        # 超過 30 檔（T12）：先賣降碼子產業／減碼中 AIMomentumScore 最低的續抱股，再交給 allocate 刪新買進
         demoted_kept = sorted((c for c in plan.keep if (positions.get(c) or {}).get("sub_industry") in plan.demoted
                                or c in plan.trims), key=lambda c: (st_ai(scores, c), c))
-        for c in demoted_kept[:max(0, over)]:
-            plan.sells[c] = f"持股會超過 {P.strategy['holdings']['total_max']} 檔：賣出降碼子產業中分數最低的 {c}（T12）"
-            plan.trims.pop(c, None)
-            plan.keep.discard(c)
-    kept_roles = {c: (positions.get(c) or {}).get("role", "trend") for c in plan.keep}
-    try:
-        a = al.allocate(scores, state, prev_close, P, keep=plan.keep if holdings else None,
-                        exclude=set(plan.sells) | veto, etf_holdings=etf_holdings, industries=industries,
-                        kept_roles=kept_roles, trim_to={c: tw for c, (tw, _) in plan.trims.items()})
-    except al.InsufficientCandidates as e:
-        raise _unavailable(f"配置失敗：{e}")
+        if not demoted_kept:
+            a = al.allocate(scores, state, prev_close, P, keep=plan.keep, exclude=set(plan.sells) | veto,
+                            etf_holdings=etf_holdings, industries=industries, kept_roles=kept_roles,
+                            trim_to={c: tw for c, (tw, _) in plan.trims.items()}, weekly=weekly_run, best=best_prev)
+            break
+        c = demoted_kept[0]
+        plan.sells[c] = f"持股會超過 {total_max} 檔：賣出降碼子產業中分數最低的 {c}（T12）"
+        plan.trims.pop(c, None)
+        plan.keep.discard(c)
+        kept_roles.pop(c, None)
     if not holdings:
         strat["weekly"] = {"date": d.isoformat(), "selected": [v["sub_industry"] for v in a.industries],
-                           "out_weeks": {}, "week_stops": {}}
+                           "out_weeks": {}, "week_stops": {}, "best": list(a.best)}
     notes += a.notes + plan.notes
     if veto:
         notes.append(f"當日不買進（LLM 否決）：{'、'.join(sorted(veto))}；名額依配置規則遞補")
@@ -245,29 +260,57 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
                            "counter_evidence": None})
         decisions.append({"decision_id": f"D_trim_{c}", "ticker": c, "action": "TRIM", "target_weight": tw,
                           "inference_refs": [iid]})
-    roles_txt = {"trend": "趨勢股（通過買進門檻）", "fill": "補足（放寬門檻，T4／T14）", "rebound": "超跌反彈股"}
+    roles_txt = {"main": "主力子產業持股", "best": "全池最佳", "main+best": "主力子產業持股兼全池最佳",
+                 "fill": "C 層遞補（全池）"}
+    tier_txt = {"A": "A 層（通過買進門檻與籌碼條件）", "B": "B 層（技術面 ≥ 30 的放寬條件）", "C": "C 層（全池遞補）",
+                "D": "最後補足層（A／B／C 層不足 20 檔時，暫定）"}
+
+    def role_line(c: str) -> str:
+        role = a.roles.get(c, "main")
+        rk = a.slot_rank.get(c)
+        parts = [f"角色：{roles_txt.get(role, role)}"]
+        if a.tiers.get(c):
+            parts.append(tier_txt.get(a.tiers[c], a.tiers[c]))
+        if rk:
+            parts.append(f"子產業名額第 {rk} 名（排名權重 {_pct(P.strategy['weights']['rank_weights'][rk - 1])} × 可投資預算）")
+        if "best" in role:
+            parts.append(f"全池最佳加權 {_pct(P.strategy['weights']['best_weight'])}（合併上限 {_pct(P.strategy['weights']['combined_cap'])}）")
+        return "；".join(parts)
+
     for c in new_codes:
         s = st[c]
         iid = f"I_buy_{c}"
-        role = a.roles[c]
-        extra = f"超跌反彈分數 {s['rebound']['score']:g}（{'、'.join(s['rebound']['why'])}）；" if role == "rebound" else ""
         inferences.append({"inf_id": iid, "premise_refs": stock_refs(c),
-                           "logic": (f"{stock_logic(c)}；{extra}角色：{roles_txt.get(role, role)}；"
-                                     f"目標權重 {_pct(a.weights[c])}，不超過個股上限 {_pct(al.stock_cap(c, s, P))}"
-                                     f"（含 ATR 風險預算 0.6%）")[:1000],
+                           "logic": (f"{stock_logic(c)}；{role_line(c)}；"
+                                     f"目標權重 {_pct(a.weights[c])}，不超過個股上限 {_pct(al.stock_cap(c, s, P))}")[:1000],
                            "conclusion": f"新建 {c} 至 {_pct(a.weights[c])}", "counter_evidence": None})
         refs = [iid] + ([ind_inf[s["sub_industry"]]] if s["sub_industry"] in ind_inf else [])
         decisions.append({"decision_id": f"D_buy_{c}", "ticker": c, "action": "BUY",
                           "target_weight": a.target_weight[c], "inference_refs": refs,
                           "risk_check": f"權重 {_pct(a.weights[c])} ≤ 上限 {_pct(al.stock_cap(c, s, P))}"})
+    for c, n in sorted(a.adjust.items()):                   # 每週調整：續抱股依新排名加碼／減碼（差 ≥ 0.5 個百分點，U15）
+        if c in plan.sells or c in plan.trims:
+            continue
+        cur = holdings[c]
+        w0, w1 = cur * prev_close[c] / nav, n * prev_close[c] / nav
+        act = "ADD" if n > cur else "TRIM"
+        iid = f"I_adj_{c}"
+        inferences.append({"inf_id": iid, "premise_refs": stock_refs(c),
+                           "logic": (f"每週調整：{stock_logic(c)}；{role_line(c)}；目標權重由 {_pct(w0)} 調整為 {_pct(w1)}，"
+                                     f"差距 ≥ {_pct(P.strategy['weights']['adjust_min'])} 才下單（U15）")[:1000],
+                           "conclusion": f"{c} {'加碼' if act == 'ADD' else '減碼'}至 {_pct(w1)}", "counter_evidence": None})
+        decisions.append({"decision_id": f"D_adj_{c}", "ticker": c, "action": act,
+                          "target_weight": a.target_weight[c], "inference_refs": [iid],
+                          **({"risk_check": f"權重 {_pct(w1)} ≤ 上限 {_pct(al.stock_cap(c, st.get(c), P))}"} if act == "ADD" else {})})
     decided = {x["ticker"] for x in decisions}
     keep_list = [c for c in sorted(holdings) if c not in decided]
     if keep_list:
         iid = "I_keep"
         warn = "；".join(f"{c} {w}" for c, w in plan.warnings.items())
         inferences.append({"inf_id": iid, "premise_refs": market_refs,
-                           "logic": ("續抱規則：未觸發停損（買進價 − 2.5 × ATR 與移動停損取高者）、MOPS 重大負面、"
-                                     "個股上限與每週調整的持股維持不動，以避免不必要的交易成本（選股設計 B8、B9）"
+                           "logic": ("續抱規則：未觸發停損（買進價 × 92% 與買進價 − 2.5 × ATR 取高者，再與移動停損取高者）、"
+                                     "籌碼分數 < −20、連續 2 日跌破 MA20、持有 20 日到期、MOPS 重大負面與個股上限，"
+                                     "且每週調整權重差距未達 0.5 個百分點的持股維持不動，以避免不必要的交易成本（選股設計 B8、B9）"
                                      + (f"；{warn}" if warn else ""))[:1000],
                            "conclusion": f"{len(keep_list)} 檔續抱", "counter_evidence": None})
         for c in keep_list:
@@ -279,7 +322,7 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
     mv = _market_view(scores["regime"], decisions, state, prev_close, market_refs, a.cash_target, len(a.industries))
 
     # T 日每檔的角色（明天更新持股紀錄用）
-    roles_t = {c: a.roles.get(c, (positions.get(c) or {}).get("role", "trend")) for c in a.shares}
+    roles_t = {c: a.roles.get(c, (positions.get(c) or {}).get("role", "main")) for c in a.shares}
     strat.setdefault("planned", {})
     strat["planned"] = {run.trade_date.isoformat(): roles_t}
     if save:

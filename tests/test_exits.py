@@ -1,4 +1,4 @@
-"""A10 出場與每週調整的測試（選股設計 v2.1 B8、B9；問卷 C1–C9、T6、T7）。
+"""A10' 出場與每週調整的測試（選股設計 v2.3 B8、B9；問卷 C1–C9、U9–U12、U16、U17；W2–W4）。
 
 執行：python -m pytest tests/test_exits.py -v
 """
@@ -14,9 +14,9 @@ D = date(2026, 10, 28)
 NAV = 1e9
 
 
-def st(code, sub, ai, *, ok=True, ret20=0.05):
+def st(code, sub, ai, *, ok=True, ret20=0.05, chips=20.0, tier="A"):
     return {"code": code, "name": code, "sub_industry": sub, "ai_momentum": ai, "trend_ok": ok,
-            "raw": {"ret_20d": ret20, "atr_pct": 0.02}}
+            "tier": tier if ok else None, "chips": {"score": chips}, "raw": {"ret_20d": ret20, "atr_pct": 0.02}}
 
 
 def scores_of(stocks, ranks):
@@ -27,15 +27,33 @@ def scores_of(stocks, ranks):
 # ---------- 持股紀錄 ----------
 
 def test_new_entry_uses_vwap_and_stops():
-    """買進價 = 進場日官方均價 100；ATR = 2% × 收盤 102 = 2.04；初始停損 = 100 − 2.5 × 2.04 = 94.9；
-    移動停損 = 最高收盤 102 − 2.0 × 2.04 = 97.92；停損價取高者 97.92。"""
+    """買進價 = 進場日官方均價 100；ATR = 2% × 收盤 102 = 2.04；初始停損 = max(100 × 92%, 100 − 2.5 × 2.04) = 94.9（W2）；
+    移動停損 = 最高收盤 102 − 2.0 × 2.04 = 97.92；停損價取高者 97.92。舊角色 trend → main。"""
     state = {"holdings": {"A": 10000}}
     s = ex.update_positions({}, state, D, {"A": {"close": 102.0, "vwap": 100.0}}, {"A": 0.02}, {"A": "trend"},
                             {"A": "S1"}, P)
     o = s["positions"]["A"]
-    assert o["entry_price"] == 100.0 and o["entry_date"] == D.isoformat() and o["role"] == "trend"
+    assert o["entry_price"] == 100.0 and o["entry_date"] == D.isoformat() and o["role"] == "main"
+    assert o["hold_start"] == D.isoformat()
     assert o["init_stop"] == pytest.approx(94.9) and o["trail_stop"] == pytest.approx(97.92)
     assert o["stop"] == pytest.approx(97.92)
+
+
+def test_fixed_8pct_stop_when_atr_is_large():
+    """ATR 5% × 100 = 5；100 − 2.5 × 5 = 87.5 < 100 × 92% = 92 → 初始停損 92（W2）。"""
+    s = ex.update_positions({}, {"holdings": {"A": 1000}}, D, {"A": {"close": 100.0, "vwap": 100.0}}, {"A": 0.05},
+                            None, {"A": "S1"}, P)
+    assert s["positions"]["A"]["init_stop"] == pytest.approx(92.0)
+
+
+def test_below_ma20_days_counter():
+    prev = {"positions": {"A": {"entry_price": 100.0, "shares": 1000, "below_ma20_days": 1}}}
+    s = ex.update_positions(prev, {"holdings": {"A": 1000}}, D, {"A": {"close": 100.0}}, {}, None, {}, P,
+                            below_ma20={"A": True})
+    assert s["positions"]["A"]["below_ma20_days"] == 2
+    s = ex.update_positions(s, {"holdings": {"A": 1000}}, D, {"A": {"close": 100.0}}, {}, None, {}, P,
+                            below_ma20={"A": False})
+    assert s["positions"]["A"]["below_ma20_days"] == 0
 
 
 def test_trailing_stop_never_goes_down_and_add_averages_cost():
@@ -70,17 +88,48 @@ def _state(h, price=100.0):
     return {"nav": NAV, "cash": NAV - sum(h.values()) * price, "holdings": h}
 
 
-def test_stop_sells_and_warning_swaps_only_with_15_points():
-    pos = {"A": {"stop": 101.0, "init_stop": 95.0, "trail_stop": 101.0},
-           "B": {"stop": 98.0}, "C": {"stop": 98.0}, "E": {"stop": 50.0}}
-    scores = scores_of([st("A", "S1", 60), st("B", "S1", 60), st("C", "S2", 60), st("E", "S2", 70),
-                        st("X", "S1", 80), st("Y", "S2", 70)], {"S1": 1, "S2": 2})
-    plan = ex.daily_exits(pos, scores, _state({"A": 1000, "B": 1000, "C": 1000, "E": 1000}),
-                          {"A": 100.0, "B": 100.0, "C": 100.0, "E": 100.0}, P, mops={})
+def test_stop_chips_and_ma20_exits():
+    pos = {"A": {"stop": 101.0, "init_stop": 95.0, "trail_stop": 101.0}, "B": {"stop": 90.0},
+           "C": {"stop": 90.0, "below_ma20_days": 2}, "E": {"stop": 90.0, "below_ma20_days": 1}}
+    scores = scores_of([st("A", "S1", 60), st("B", "S1", 60, chips=-20.1), st("C", "S2", 60), st("E", "S2", 70)],
+                       {"S1": 1, "S2": 2})
+    h = {"A": 1000, "B": 1000, "C": 1000, "E": 1000}
+    plan = ex.daily_exits(pos, scores, _state(h), {c: 100.0 for c in h}, P, mops={})
     assert plan.sells["A"].startswith("停損")
-    assert plan.sells["B"].startswith("預警換股") and "X" in plan.sells["B"]           # 80 − 60 = 20 ≥ 15
-    assert "C" not in plan.sells and "C" in plan.warnings                              # 70 − 60 = 10 < 15
-    assert plan.keep == {"C", "E"}
+    assert plan.sells["B"].startswith("籌碼轉弱")                     # −20.1 < −20（U10）
+    assert "MA20" in plan.sells["C"]                                   # 連續 2 日（W3）
+    assert plan.keep == {"E"} and not plan.warnings
+
+
+def test_hold_expiry_disabled_by_default():
+    """W4 不採用：max_hold_days = null → 不檢查持有天數。"""
+    assert P.strategy["exits"]["max_hold_days"] is None
+    pos = {"B": {"stop": 1.0, "hold_start": D.isoformat()}}
+    scores = scores_of([st("B", "S1", 10)] + [st(f"X{i}", "S1", 50 + i) for i in range(4)], {"S1": 1})
+    plan = ex.daily_exits(pos, scores, _state({"B": 1000}), {"B": 100.0}, P, mops={}, d=date(2026, 12, 31),
+                          main_subs=["S1"], best=[])
+    assert "B" not in plan.sells
+
+
+def test_hold_20_days_expires_unless_still_top():
+    """啟用時（max_hold_days = 20）：10/28 起算 20 個交易日 → 11/25；仍為主力前 4 名或全池最佳 → 重新計時，否則出場。"""
+    import copy
+    P = copy.deepcopy(globals()["P"])
+    P.strategy["exits"]["max_hold_days"] = 20
+    d = date(2026, 11, 25)
+    assert ex.trade_days_between(D, d) == 20
+    pos = {c: {"stop": 1.0, "hold_start": D.isoformat()} for c in ("A", "B", "C")}
+    stocks = [st("A", "S1", 90), st("B", "S1", 10), st("C", "S2", 5)] + [st(f"X{i}", "S1", 50 + i) for i in range(4)]
+    scores = scores_of(stocks, {"S1": 1, "S2": 2})
+    h = {c: 1000 for c in ("A", "B", "C")}
+    plan = ex.daily_exits(pos, scores, _state(h), {c: 100.0 for c in h}, P, mops={}, d=d, main_subs=["S1"],
+                          best=["C"])
+    assert "A" not in plan.sells and pos["A"]["hold_start"] == d.isoformat()      # S1 第 1 名
+    assert plan.sells["B"].startswith("持有滿 20")                                   # S1 第 6 名
+    assert "C" not in plan.sells                                                      # 全池最佳
+    plan = ex.daily_exits(pos, scores, _state(h), {c: 100.0 for c in h}, P, mops={}, d=date(2026, 11, 24),
+                          main_subs=["S1"], best=[])
+    assert "C" not in plan.sells                                                      # 19 日：未到期
 
 
 def test_mops_and_overweight_trim():
@@ -88,7 +137,7 @@ def test_mops_and_overweight_trim():
     plan = ex.daily_exits({}, scores, _state({"A": 1_100_000, "2330": 1_500_000}), {"A": 100.0, "2330": 100.0},
                           P, mops={"A": "2026-10-28 停工"})
     assert plan.sells["A"].startswith("MOPS")
-    assert "2330" not in plan.trims                                     # 15% < 2330 上限 20%
+    assert plan.trims["2330"][0] == pytest.approx(0.095)                # 15% > 2330 上限 10%（v2.3）
     plan = ex.daily_exits({}, scores, _state({"A": 1_100_000}), {"A": 100.0}, P, mops={})
     assert plan.trims["A"][0] == pytest.approx(0.095)                   # 11% > 10% → 減回 10% − 0.5%
 
@@ -102,7 +151,7 @@ def test_is_week_end():
 
 def test_weekly_demote_and_c5_and_non_map():
     imap = {c: {"sub_industry": s} for c, s in (("A", "S1"), ("B", "S1"), ("C", "S9"), ("D", "S9"), ("Z", "S1"))}
-    ranks = {"S1": 1, "S9": 8}
+    ranks = {"S1": 1, "S9": 8}                      # S9 第 8 名：第 7–10 名 → × 0.5（U9）
     stocks = [st(c, "S1", ai) for c, ai in (("A", 90), ("B", 40), ("P", 80), ("Q", 70), ("R", 60))]
     stocks += [st("C", "S9", 50), st("D", "S9", 50)]
     scores = scores_of(stocks, ranks)
@@ -117,6 +166,9 @@ def test_weekly_demote_and_c5_and_non_map():
     plan2 = ex.ExitPlan(keep=set(h))
     ex.weekly_adjust(plan2, pos, scores, _state(h), wk, P, ["S1"], imap)
     assert plan2.demoted["S9"] == 0.0 and "C" in plan2.sells               # 連續 2 週 → 降為 0
+    plan3 = ex.ExitPlan(keep=set(h))
+    ex.weekly_adjust(plan3, pos, scores_of(stocks, {"S1": 1, "S9": 11}), _state(h), {}, P, ["S1"], imap)
+    assert plan3.demoted["S9"] == 0.0 and "C" in plan3.sells and "前 10 名" in " ".join(plan3.notes)   # 跌出前 10 名 → 0
 
 
 def test_weekly_stop_ratio():
@@ -129,17 +181,22 @@ def test_weekly_stop_ratio():
     assert plan.demoted["S1"] == 0.0                                          # 3 ÷ 4 = 75% > 70%
 
 
-def test_rebound_conversion_t7():
-    imap = {c: {"sub_industry": "S1"} for c in ("A", "B", "R1", "R2")}
-    stocks = [st("A", "S1", 90), st("B", "S1", 85), st("R1", "S1", 80, ret20=0.02),
-              st("R2", "S1", 20, ok=False, ret20=0.02)]
+def test_weekly_best_reselection_u16():
+    imap = {c: {"sub_industry": "S1"} for c in ("A", "B", "C", "D", "E", "F")}
+    stocks = [st(c, "S1", ai) for c, ai in (("A", 90), ("B", 85), ("C", 80), ("D", 75), ("E", 70), ("F", 20))]
     scores = scores_of(stocks, {"S1": 1})
-    h = {c: 1000 for c in ("A", "B", "R1", "R2")}
-    pos = {"A": {"role": "trend"}, "B": {"role": "trend"}, "R1": {"role": "rebound"}, "R2": {"role": "rebound"}}
+    h = {"E": 1000, "F": 1000}
+    pos = {"E": {"role": "best"}, "F": {"role": "best"}}
     plan = ex.ExitPlan(keep=set(h))
-    ex.weekly_adjust(plan, pos, scores, _state(h), {}, P, ["S1"], imap)
-    assert pos["R1"]["role"] == "trend" and "R1" not in plan.sells
-    assert plan.sells["R2"].startswith("超跌反彈股")
+    wk = ex.weekly_adjust(plan, pos, scores, _state(h), {}, P, ["S2"], imap, best=["A", "B"])
+    assert plan.sells["E"].startswith("每週調整") and "全池最佳" in plan.sells["E"]
+    assert wk["best"] == ["A", "B"]
+
+
+def test_legacy_roles_map_to_main():
+    prev = {"positions": {"A": {"entry_price": 100.0, "shares": 1000, "role": "rebound"}}}
+    s = ex.update_positions(prev, {"holdings": {"A": 1000}}, D, {"A": {"close": 100.0}}, {}, None, {}, P)
+    assert s["positions"]["A"]["role"] == "main" and s["positions"]["A"]["hold_start"] == D.isoformat()
 
 
 def test_strategy_file_roundtrip(tmp_path, monkeypatch):

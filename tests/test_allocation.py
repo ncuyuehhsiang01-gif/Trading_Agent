@@ -1,39 +1,37 @@
-"""A9 配置的測試（選股設計 v2.1 B5–B7；問卷 T2、T4、T11、T14 暫定）。
+"""A9' 配置的測試（選股設計 v2.3 B5–B7；問卷 v3 U2–U8、U13–U16、T11、T12）。
 
 執行：python -m pytest tests/test_allocation.py -v
 用人工造的分數（不經過 scoring.score_day），每個情境只改需要的欄位。
+可投資預算 I = 1 − 目標現金；第一天 I = 94%。排名權重 4.50／4.05／3.45／3.00% × I；全池最佳 +5% × I（合併上限 10%）。
 """
 import pytest
 
 import allocation as al
-import config
 import derive_orders as dor
 import scoring
 
 P = scoring.load_params()
 NAV = 1_000_000_000.0
+I1 = 0.94
 
 
-def stock(code, sub, ai, *, ok=True, elig=(), fails=(), tech=60.0, oh=0.0, chg=0.01, atr=0.02,
-          rb_ok=False, rb_rank=None):
-    return {"code": code, "sub_industry": sub, "ai_momentum": ai, "trend_ok": ok, "rebound_ok": rb_ok,
-            "rebound_rank": rb_rank, "eligibility_fails": list(elig), "trend_entry_fails": list(fails),
-            "tech": {"score": tech, "overheat": oh}, "raw": {"chg_1d": chg, "atr_pct": atr}}
+def stock(code, sub, ai, *, tier="A", atr=0.02, vol20=None):
+    return {"code": code, "sub_industry": sub, "ai_momentum": ai, "tier": tier, "trend_ok": tier == "A",
+            "eligibility_fails": [] if tier else ["x"], "trend_entry_fails": [], "tech": {"score": 60.0},
+            "raw": {"chg_1d": 0.01, "atr_pct": atr, "vol_20d": vol20}}
 
 
-def universe(n_ind=8, per=5, price=100.0, ok=lambda i, j: True):
-    """n_ind 個子產業，每個 per 檔；子產業 i 的分數 90 − 5i、排名 i + 1。"""
+def universe(n_ind=8, per=6, price=100.0, tier=lambda i, j: "A", ai=lambda i, j: 80.0 - j):
+    """n_ind 個子產業，每個 per 檔；子產業 i 的分數 90 − 5i、排名 i + 1；代號 = 子產業號 + 兩位序號。"""
     stocks, inds, pc = {}, [], {}
     for i in range(n_ind):
         sub = f"S{i}"
         inds.append({"sub_industry": sub, "score": 90.0 - 5 * i, "rank": i + 1})
         for j in range(per):
             c = f"{i}{j:02d}"
-            good = ok(i, j)
-            stocks[c] = stock(c, sub, 80.0 - j, ok=good, fails=() if good else ("技術分 30.0 < 40",),
-                              tech=60.0 if good else 30.0)
+            stocks[c] = stock(c, sub, ai(i, j), tier=tier(i, j))
             pc[c] = price
-    return {"stocks": stocks, "industries": inds, "taiex_ret_5d": 0.0}, pc
+    return {"date": "2026-10-23", "stocks": stocks, "industries": inds, "taiex_ret_5d": 0.0}, pc
 
 
 def day1_state():
@@ -44,15 +42,27 @@ def alloc(scores, pc, state=None, **kw):
     return al.allocate(scores, state or day1_state(), pc, P, etf_holdings={}, **kw)
 
 
+def sub_weight(a, scores, sub):
+    return sum(w for c, w in a.weights.items() if scores["stocks"][c]["sub_industry"] == sub)
+
+
 # ---------- 第一天建倉 ----------
 
-def test_day1_six_industries_four_each_cash_6pct():
+def test_day1_six_industries_rank_weights_and_best():
     s, pc = universe()
     a = alloc(s, pc)
     assert [v["sub_industry"] for v in a.industries] == ["S0", "S1", "S2", "S3", "S4", "S5"]
-    assert len(a.shares) == 24 and all(len(v["trend"]) == 4 for v in a.industries)
-    assert a.cash_target == 0.06
-    assert 0.06 <= a.projected_cash < 0.065, "整張補張後現金接近 6%，不低於 6%"
+    assert len(a.shares) == 24 and a.cash_target == 0.06
+    assert all(len(v["slots"]) == 4 for v in a.industries)
+    # 全池最佳 = AI 最高的 000、100（同分依代號），與主力重疊 → main+best
+    assert a.best == ["000", "100"] and a.roles["000"] == "main+best" and a.roles["001"] == "main"
+    assert a.slot_rank["000"] == 1 and a.slot_rank["003"] == 4
+    k = sum(a.weights.values()) / I1                     # 預算扣手續費與波動緩衝後的等比例縮小
+    assert 0.985 < k <= 1.0
+    assert a.weights["001"] == pytest.approx(0.0405 * I1 * k, abs=2e-4)
+    assert a.weights["003"] == pytest.approx(0.0300 * I1 * k, abs=2e-4)
+    assert a.weights["000"] == pytest.approx((0.045 + 0.05) * I1 * k, abs=2e-4)
+    assert 0.06 <= a.projected_cash < 0.075
     assert a.steps == []
 
 
@@ -63,153 +73,173 @@ def test_target_weight_converts_back_to_same_shares():
         assert dor.target_shares(w, NAV, pc[c]) == a.shares[c]
 
 
-def test_industry_budget_proportional_and_capped():
-    inds = [{"sub_industry": "A", "score": 100}] + [{"sub_industry": x, "score": 10} for x in "BCDE"]
-    b = al.industry_budgets(inds, 0.94, P)
-    # A 依比例 0.94 × 100 ÷ 140 = 0.67 → 上限 0.25；其餘 0.69 由 B–E 平分 = 0.1725
-    assert b["A"] == pytest.approx(0.25) and b["B"] == pytest.approx(0.1725) and sum(b.values()) == pytest.approx(0.94)
-    # 子產業太少、全部頂到上限 → 剩下的留為現金
-    assert sum(al.industry_budgets(inds[:3], 0.94, P).values()) == pytest.approx(0.75)
+def test_best_outside_main_gets_5pct():
+    s, pc = universe()
+    s["stocks"]["700"]["ai_momentum"] = 95.0               # S7 不是主力，但 AI 全池最高
+    s["stocks"]["700"]["tier"] = "B"
+    a = alloc(s, pc)
+    assert a.best[0] == "700" and a.roles["700"] == "best" and len(a.shares) == 25
+    assert a.weights["700"] == pytest.approx(0.05 * I1, rel=0.02)
 
 
-def test_equal_allocation_option():
+def test_combined_cap():
+    """主力第 1 名 4.5% × I + 最佳 5% × I = 8.93%；設定上限 8% 時壓到 8%。"""
     import copy
     P2 = copy.deepcopy(P)
-    P2.strategy["industry"]["allocation"] = "equal"
-    b = al.industry_budgets([{"sub_industry": "A", "score": 100}, {"sub_industry": "B", "score": 10}], 0.40, P2)
-    assert b["A"] == pytest.approx(0.20) and b["B"] == pytest.approx(0.20)
-
-
-def test_stock_cap_2330_and_atr():
-    assert al.stock_cap("2330", stock("2330", "S", 80, atr=0.01), P) == pytest.approx(0.20)       # ATR 上限 24% > 20%
-    assert al.stock_cap("1111", stock("1111", "S", 80, atr=0.01), P) == pytest.approx(0.10)
-    assert al.stock_cap("1111", stock("1111", "S", 80, atr=0.04), P) == pytest.approx(0.06)       # 0.6% ÷ (2.5 × 4%)
-
-
-def test_overflow_goes_to_same_industry_first():
+    P2.strategy["weights"]["combined_cap"] = 0.08
     s, pc = universe()
-    base = alloc(s, pc)
-    s["stocks"]["000"]["raw"]["atr_pct"] = 0.08          # ATR 上限 = 0.6% ÷ (2.5 × 8%) = 3%，比原本分到的少
+    a = al.allocate(s, day1_state(), pc, P2, etf_holdings={})
+    assert a.weights["000"] <= 0.08 + 1e-4
+
+
+# ---------- 三層遞補 ----------
+
+def test_b_tier_fills_same_industry_before_c():
+    s, pc = universe(tier=lambda i, j: ("A" if j < 2 else "B") if i == 0 else "A")
     a = alloc(s, pc)
-    assert base.weights["000"] > 0.03 and a.weights["000"] <= 0.03 + 1e-9
-    assert all(a.weights[c] > base.weights[c] for c in ("001", "002", "003")), "溢出先給同子產業"
-    assert all(a.weights[c] == pytest.approx(base.weights[c], abs=0.0002) for c in ("101", "102")), "其他子產業不變"
+    codes = [x["code"] for x in a.industries[0]["slots"]]
+    assert codes == ["000", "001", "002", "003"] and a.tiers["002"] == "B"
 
 
-# ---------- 放寬順序（T4、T14） ----------
-
-def test_industry_with_three_is_skipped_for_next():
-    s, pc = universe(ok=lambda i, j: not (i == 1 and j >= 3))          # S1 只有 3 檔合格
+def test_c_tier_fills_vacancy_from_whole_pool():
+    """S5 只有 1 檔 A 層 → 3 個名額由全池 C 層遞補（沿用名額的排名權重），角色 fill。"""
+    def tier(i, j):
+        if i == 5:
+            return "A" if j == 0 else None
+        if i == 7 and j < 3:
+            return "C"
+        return "A" if i < 6 else None
+    s, pc = universe(tier=tier)
     a = alloc(s, pc)
-    assert [v["sub_industry"] for v in a.industries] == ["S0", "S2", "S3", "S4", "S5", "S6"]
+    assert len(a.shares) == 24
+    fills = [c for c, r in a.roles.items() if r == "fill"]
+    assert sorted(fills) == ["700", "701", "702"]
+    assert any("S5 第 2 名的名額由 700" in x for x in a.steps)
+    assert a.slot_rank["702"] == 4
 
 
-def test_three_allowed_when_not_enough_industries():
-    # 只有 5 個子產業有 4 檔；S5 有 3 檔 → 允許 3 檔，再用較寬的候選池補第 4 檔
-    s, pc = universe(n_ind=6, ok=lambda i, j: not (i == 5 and j >= 3))
+def test_min_20_filled_by_c_tier():
+    """6 個主力子產業各只有 3 檔 → 18 檔（最佳重疊）→ C 層補到 20 檔以上。"""
+    def tier(i, j):
+        if i < 6:
+            return "A" if j < 3 else None
+        return "C"
+    s, pc = universe(tier=tier)
     a = alloc(s, pc)
-    assert len(a.industries) == 6
-    assert any("（3 檔）" in x for x in a.steps)
+    assert len(a.shares) >= 20
 
 
-def test_t14_fill_when_trend_gate_fails_everywhere():
-    """10/20 的情況：幾乎沒有股票通過收盤位置門檻 → T14（只看基本資格、漲幅 ≤ 7%、無過熱）。"""
-    s, pc = universe(ok=lambda i, j: False)
-    for st in s["stocks"].values():
-        st["trend_entry_fails"] = ["收盤位置 0.2 < 0.4"]
-        st["tech"]["score"] = 60.0
-    a = alloc(s, pc)
-    assert len(a.shares) == 24 and all(v["level"].startswith("T14") for v in a.industries)
-    assert set(a.roles.values()) == {"fill"}
-
-
-def test_tech_relaxation_before_t14():
-    s, pc = universe(ok=lambda i, j: False)
-    for st in s["stocks"].values():
-        st["trend_entry_fails"] = ["技術分 25.0 < 40"]
-        st["tech"]["score"] = 25.0
-    a = alloc(s, pc)
-    assert all(v["level"] == "技術分放寬至 20" for v in a.industries)
-
-
-def test_t14_excludes_overheat_and_big_up_days():
-    s, pc = universe(per=6, ok=lambda i, j: False)
-    for c, st in s["stocks"].items():
-        st["trend_entry_fails"] = ["收盤位置 0.2 < 0.4"]
-        if c.endswith("00"):
-            st["tech"]["overheat"] = 20.0
-        if c.endswith("01"):
-            st["raw"]["chg_1d"] = 0.08
-    a = alloc(s, pc)
-    assert not any(c.endswith(("00", "01")) for c in a.shares)
-
-
-def test_add_seventh_industry_when_below_20():
-    """6 個子產業都只有 3 檔 → 18 檔 < 20 → 依排名再加子產業。"""
-    s, pc = universe(n_ind=8, per=3)
-    a = alloc(s, pc)
-    assert len(a.industries) == 7 and len(a.shares) == 21
-    assert any("檔數不足 20" in x for x in a.steps)
-
-
-def test_insufficient_raises():
-    s, pc = universe(n_ind=3, per=5, ok=lambda i, j: True)
-    with pytest.raises(al.InsufficientCandidates, match="少於官方下限"):
+def test_insufficient_candidates_raises():
+    s, pc = universe(n_ind=6, per=3)
+    with pytest.raises(al.InsufficientCandidates):
         alloc(s, pc)
 
 
-# ---------- 超跌反彈股（B4.4） ----------
-
-def test_rebound_one_per_industry_20pct():
-    s, pc = universe(per=6)
-    for i in range(8):
-        c = f"{i}05"
-        s["stocks"][c].update(trend_ok=False, rebound_ok=True, rebound_rank=70.0 - i)
-        s["stocks"][c]["trend_entry_fails"] = ["技術分 −20 < 40"]
+def test_leftover_goes_to_top5_and_industry_cap_25pct():
+    """S1–S5 只有 3 檔、全池只有 1 檔 C 層 → 4 個空名額的預算分給 AI 前 5 名（S0 的 4 檔與 100），
+    S0 因此超過 25% → 多的分給其他子產業。"""
+    def tier(i, j):
+        if i == 0:
+            return "A" if j < 4 else None
+        if i < 6:
+            return "A" if j < 3 else None
+        return "C" if (i, j) == (6, 0) else None
+    s, pc = universe(tier=tier, ai=lambda i, j: (99.0 - j) if i == 0 else 80.0 - j)
     a = alloc(s, pc)
-    rb = [c for c, r in a.roles.items() if r == "rebound"]
-    assert len(rb) == 6 and len(a.shares) == 30
-    v = a.industries[0]
-    assert a.weights[v["rebound"]] == pytest.approx(v["budget"] * 0.20, abs=0.002)
+    assert len(a.shares) == 20
+    assert sub_weight(a, s, "S0") <= 0.25 + 2e-4
+    assert any("剩餘預算" in n for n in a.notes)
+    assert sum(a.weights.values()) > 0.90                    # 空名額的預算沒有變成現金
 
 
-# ---------- 現金（B7、T11） ----------
+def test_max_total_drops_lowest_c_first():
+    s, pc = universe(tier=lambda i, j: "C" if i == 7 else "A")
+    a = alloc(s, pc, max_total=20)
+    assert len(a.shares) == 20
+    assert any("超過 20 檔" in n for n in a.notes)
 
-@pytest.mark.parametrize("r5,buy,want", [(0.0, 0.0, 0.03), (-0.02, 0.0, 0.036), (-0.10, 0.0, 0.06),
-                                         (-0.30, 0.0, 0.10), (-0.02, 0.5, 0.051), (-0.10, 2.0, 0.10)])
-def test_cash_target_regular_day(r5, buy, want):
-    assert al.cash_target(False, r5, buy, P) == pytest.approx(want)
+
+# ---------- 現金與上限 ----------
+
+@pytest.mark.parametrize("r5,want", [(0.0, 0.03), (0.01, 0.03), (-0.02, 0.036), (-0.05, 0.045), (-0.3, 0.10)])
+def test_cash_target_regular_day(r5, want):
+    """clip(3% × (1 + 10 × max(0, −r5)), 3%, 10%)（T11）；第一天 6%。"""
+    assert al.cash_target(False, r5, P) == pytest.approx(want)
+    assert al.cash_target(True, r5, P) == 0.06
 
 
-def test_keep_holdings_and_fill():
+def test_stock_cap_2330_10pct_no_atr_cap():
+    assert al.stock_cap("2330", stock("2330", "S0", 90, atr=0.10), P) == 0.10
+    assert al.stock_cap("2454", stock("2454", "S0", 90, atr=0.10), P) == 0.10
+
+
+def test_vol_buffer_uses_daily_std():
+    """vol_20d 年化 0.02 × √252 → 日 0.02；1 億 × (1 + 0.02) × 0.425% = 433,500。"""
+    s = {"date": "2026-10-23", "stocks": {"A": stock("A", "S0", 90, vol20=0.02 * 252 ** 0.5)}}
+    assert al.vol_buffer({"A": 1e8}, s, P) == pytest.approx(1e8 * 1.02 * 0.00425)
+
+
+def test_one_lot_too_big_is_dropped():
     s, pc = universe()
-    keep = {f"{i}0{j}": 30_000 for i in range(6) for j in range(4)}           # 24 檔、各 3.0%
-    value = sum(n * pc[c] for c, n in keep.items())
-    state = {"as_of": "2026-10-27", "nav": NAV, "cash": NAV - value, "holdings": keep}
-    a = alloc(s, pc, state, keep=set(list(keep)[:20]))                       # 4 檔賣出、20 檔續抱
-    assert all(a.roles[c] == "kept" and a.shares[c] == keep[c] for c in list(keep)[:20])
-    new = [c for c, r in a.roles.items() if r != "kept"]
-    assert new and not set(new) & set(keep)
-    assert a.projected_cash >= P.strategy["cash"]["floor"]
-
-
-# ---------- 整張與 Active Share ----------
-
-def test_one_lot_too_big_is_dropped_and_redistributed():
-    s, pc = universe()
-    pc["003"] = 50_000.0                                   # 一張 5,000 萬 = 5%，超過分到的權重
+    pc["003"] = 50_000.0                                     # 一張 5,000 萬 = 5% > 3% × I
     a = alloc(s, pc)
-    assert "003" in a.dropped and "003" not in a.shares and len(a.shares) == 23
+    assert "003" in a.dropped and "003" not in a.shares
 
 
 def test_active_share_cuts_2330_first():
     s, pc = universe()
     s["stocks"]["2330"] = stock("2330", "S0", 95.0, atr=0.01)
-    s["stocks"].pop("004")
+    s["stocks"].pop("005")
     pc["2330"] = 100.0
     picked = alloc(s, pc)
     top15 = sorted(picked.weights, key=lambda c: -picked.weights[c])[:15]
-    etf = {"00999A": {c: picked.weights[c] for c in top15}}                    # 假 ETF：與我們的前 15 大一模一樣
+    etf = {"00999A": {c: picked.weights[c] for c in top15}}              # 假 ETF：與我們的前 15 大一模一樣
     a = al.allocate(s, day1_state(), pc, P, etf_holdings=etf)
     assert any("2330 權重降 25%" in n for n in a.notes)
     assert a.weights["2330"] < picked.weights["2330"]
+
+
+# ---------- 續抱與每週調整 ----------
+
+def held_state(h, price=100.0):
+    return {"as_of": "2026-10-28", "nav": NAV, "cash": NAV - sum(h.values()) * price, "holdings": h}
+
+
+def test_daily_keeps_weights_and_counts_slots():
+    s, pc = universe()
+    h = {"000": 200_000, "001": 300_000}                       # 2%、3%
+    a = alloc(s, pc, held_state(h), keep=set(h), kept_roles={"000": "main", "001": "main"}, best=["100", "200"])
+    assert a.shares["000"] == 200_000 and a.shares["001"] == 300_000 and a.adjust == {}
+    s0 = [x["code"] for x in a.industries[0]["slots"]]
+    assert s0 == ["000", "001", "002", "003"]
+    assert len(a.shares) == 24 and a.cash_target == 0.03
+
+
+def test_weekly_adjusts_only_beyond_half_point():
+    """每週調整日 I = 97%：000 第 1 名 4.5% × 97% = 4.37%、目前 2% → 加碼；001 第 2 名 3.93%、目前 3.6% → 差 0.33% 不動。"""
+    s, pc = universe()
+    h = {"000": 200_000, "001": 360_000}
+    a = alloc(s, pc, held_state(h), keep=set(h), kept_roles={"000": "main", "001": "main"}, weekly=True,
+              best=["100", "200"])
+    assert a.adjust.get("000", 0) > 200_000
+    assert "001" not in a.adjust
+
+
+def test_trim_to_is_not_overridden():
+    s, pc = universe()
+    h = {"000": 1_100_000}
+    a = alloc(s, pc, held_state(h), keep=set(h), trim_to={"000": 0.095})
+    assert a.shares["000"] == 1_100_000 and "000" not in a.adjust   # 減碼由 A10 下 TRIM；配置不另外加減碼
+
+
+def test_last_resort_d_level_reaches_20():
+    """A／B／C 層只有 18 檔 → 最後補足層（通過基本資格、漲幅 ≤ 7%、依 AI）補到 20 檔；漲幅 8% 的不補。"""
+    s, pc = universe(n_ind=6, per=3)
+    for k, (c, chg) in enumerate((("900", 0.08), ("901", 0.01), ("902", 0.0), ("903", 0.02))):
+        s["stocks"][c] = stock(c, "S9", 70.0 - k, tier=None)
+        s["stocks"][c]["eligibility_fails"] = []
+        s["stocks"][c]["raw"]["chg_1d"] = chg
+        pc[c] = 100.0
+    a = alloc(s, pc)
+    assert len(a.shares) == 20 and {c for c, t in a.tiers.items() if t == "D"} == {"901", "902"}
+    assert any("最後補足層" in x for x in a.steps)

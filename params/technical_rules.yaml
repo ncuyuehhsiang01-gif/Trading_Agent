@@ -1,17 +1,17 @@
-# N5 新技術面（10/20 版）→ 選股設計 v2.1 B4.1（一般趨勢技術分）、B4.4（超跌反彈分數）
+# N5 新技術面（10/23 版）→ 選股設計 v2.3 B4.1（技術分）；超跌反彈分數已刪除（B4.4）
 # 級距寫法：由上往下比對，第一個成立的列決定分數；[運算子, 門檻, 分數]，最後一列 [else, null, 分數]。
 # 比例一律小數（0.10 = 10%）；RSI、DI、ADX 為 0–100。
-version: "2026-10-21"
+version: "2026-10-23"
 
 factor_weights:                 # 8 因子權重（合計 1.00）
-  industry_rs: 0.15             # 產業相對強弱：子產業等權 20 日報酬 − TAIEX 20 日報酬
-  stock_rs: 0.15                # 個股相對強弱：個股 20 日報酬 − 子產業 20 日報酬
-  ma_alignment: 0.12
-  ma60_slope: 0.08
-  macd: 0.15
-  rsi: 0.12
+  industry_rs: 0.10             # 產業相對強弱：子產業等權 20 日報酬 − TAIEX 20 日報酬
+  stock_rs: 0.20                # 個股相對強弱：個股 20 日報酬 − 子產業 20 日報酬
+  ma_alignment: 0.20
+  ma60_slope: 0.10
+  macd: 0.10
+  rsi: 0.05
   dmi: 0.10
-  volume_price: 0.13
+  volume_price: 0.15
 
 bands:
   rs:                           # 產業／個股相對強弱（G3：−10%～−5% → −50）
@@ -35,9 +35,9 @@ bands:
     - [">=", 40, -40]
     - [">=", 30, -70]
     - [else, null, -100]
-  adx_coef:                     # ADX 係數：≥ 30 → ×1.2；20–29 → ×1.0；< 20 → ×0.6
-    - [">=", 30, 1.2]
-    - [">=", 20, 1.0]
+  adx_coef:                     # ADX 係數（N5 10/23）：≥ 25 → ×1.2；15–24 → ×1.0；< 15 → ×0.6
+    - [">=", 25, 1.2]
+    - [">=", 15, 1.0]
     - [else, null, 0.6]
 
 ma_alignment:                   # MA5、MA20、MA60
@@ -70,16 +70,12 @@ volume_price:
     - {name: 量縮下跌, when: {vol_ratio_1d: ["<", 0.8], chg_1d: ["<", 0]}, score: -80}
   other: -20                    # 第 9 條「其他 → −20」
 
-overheat:                       # 過熱扣分（上限 60）；同一列多級只取較重一級（G3）
+overheat:                       # 過熱扣分（上限 60；N5 10/23 只留 5 項）；同一列多級只取較重一級（G3）
   cap: 60
   items:
     - {name: RSI 過熱, field: rsi14, levels: [[">", 85, 40], [">", 75, 20]]}
-    - {name: 5 日報酬過大, field: ret_5d, levels: [[">", 0.15, 20]]}
-    - {name: 20 日報酬過大, field: ret_20d, levels: [[">", 0.35, 30]]}
     - {name: 距 MA20 過遠, field: ma20_gap, levels: [[">", 0.25, 40], [">", 0.15, 20]]}
-    - {name: 連續上漲, kind: streak, min_days: 4, min_ret: 0.12, penalty: 20}
-    - {name: 量價背離, kind: volume_weak, volume_ratio_min: 1.5, chg_1d_max: 0.01, close_pos_max: 0.4, penalty: 20}
     - {name: 爆量滯漲, kind: stall, penalty: 20}       # 條件見 strategy.yaml entry.stall
+    # 10/23 刪除：5 日報酬過大、20 日報酬過大、連續上漲、量價背離
 
-rebound:                        # 超跌反彈分數（獨立選股，B4.4）；門檻數字在 strategy.yaml rebound
-  price_confirm: [chg_1d_up, above_ma5]   # 收盤 > 前一日收盤，或重新站上 MA5（暫定：以 T-1 收盤 > MA5 判斷）
+# rebound（超跌反彈分數）：選股設計 v2.2 刪除

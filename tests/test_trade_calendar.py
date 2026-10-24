@@ -66,11 +66,11 @@ def test_next_trade_date_converts_timezone():
 # ---------- prev_trade_date ----------
 
 @pytest.mark.parametrize("d,expected", [
-    (D(2026, 10, 27), D(2026, 10, 23)),   # 跳過週末與 10/26
+    (D(2026, 10, 27), D(2026, 10, 22)),   # 跳過 10/23 颱風休市、週末與 10/26
     (D(2026, 10, 28), D(2026, 10, 27)),
     (D(2026, 11, 2), D(2026, 10, 30)),    # 週一 → 上週五
     (D(2026, 10, 12), D(2026, 10, 8)),    # 跳過 10/9 補假
-    (D(2026, 10, 26), D(2026, 10, 23)),   # 輸入本身是休市日也可以
+    (D(2026, 10, 26), D(2026, 10, 22)),   # 輸入本身是休市日也可以
 ])
 def test_prev_trade_date(d, expected):
     assert prev_trade_date(d) == expected
@@ -109,3 +109,10 @@ def test_parse_twse_holidays():
     rows = parse_twse_holidays(records)
     assert [r["date"] for r in rows] == ["2026-01-01", "2026-10-26"]   # 排除開始交易日、依日期排序
     assert rows[1]["note"] == "補假"
+
+
+def test_typhoon_closure_2026_10_23():
+    """10/23 颱風（薔琵）臨時休市：不是交易日；10/22 的下一個交易日是 10/27。"""
+    from trade_calendar import is_trade_date
+    assert is_trade_date(D(2026, 10, 23)) is False
+    assert is_trade_date(D(2026, 10, 22)) is True

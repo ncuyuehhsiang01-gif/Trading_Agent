@@ -1,4 +1,4 @@
-"""A8 評分引擎的測試：級距邊界、各因子、篩選、產業動能與綜合分數（選股設計 v2.1 B2–B4、B11）。
+"""A8' 評分引擎的測試：級距邊界、各因子、篩選、三層分層、產業動能與綜合分數（選股設計 v2.3 B2–B4、B11）。
 
 執行：python -m pytest tests/test_scoring.py -v
 手算案例的數字寫在各測試的註解裡；策略組的手算案例（問卷 F）到了以後再加。
@@ -42,7 +42,9 @@ def row(**kw):
 def test_params_weights_sum_to_one():
     assert set(P.technical["factor_weights"]) == {"industry_rs", "stock_rs", "ma_alignment", "ma60_slope", "macd",
                                                  "rsi", "dmi", "volume_price"}
-    assert P.strategy["industry"]["n_main"] == 6 and P.strategy["weights"]["stock_cap_overrides"]["2330"] == 0.20
+    assert P.strategy["industry"]["n_main"] == 6 and P.strategy["weights"]["stock_cap_overrides"]["2330"] == 0.10
+    assert sum(P.technical["factor_weights"].values()) == pytest.approx(1.0)
+    assert P.technical["factor_weights"]["stock_rs"] == 0.20 and P.technical["factor_weights"]["volume_price"] == 0.15
 
 
 def test_params_reject_bad_weights(tmp_path):
@@ -69,7 +71,7 @@ def test_rsi_band_left_closed(x, want):
     assert sc.band(x, P.technical["bands"]["rsi"]) == want
 
 
-@pytest.mark.parametrize("x,want", [(30, 1.2), (29.9, 1.0), (20, 1.0), (19.9, 0.6)])
+@pytest.mark.parametrize("x,want", [(25, 1.2), (24.9, 1.0), (15, 1.0), (14.9, 0.6)])     # N5 10/23
 def test_adx_coef(x, want):
     assert sc.band(x, P.technical["bands"]["adx_coef"]) == want
 
@@ -93,12 +95,15 @@ def test_macd_three_dimensions():
 def test_technical_hand_calc():
     """手算：產業 RS = 0.08 − 0.02 = +6% → 50；個股 RS = 0.05 − 0.08 = −3% → 0；多頭 100；斜率 3% → 50；
     MACD 99；RSI 62 → 100；DMI 100；量價第 5 條（量比 1.3、上漲、收盤位置 0.7、距 MA20 3%）+100。
-    加權 = 0.15×50 + 0 + 0.12×100 + 0.08×50 + 0.15×99 + 0.12×100 + 0.10×100 + 0.13×100 = 73.35；ADX 25 → ×1.0。"""
+    N5 10/23 權重：加權 = 0.10×50 + 0.20×0 + 0.20×100 + 0.10×50 + 0.10×99 + 0.05×100 + 0.10×100 + 0.15×100 = 69.9；
+    ADX 25 → ×1.2（≥ 25）→ 83.88。ADX 20 → ×1.0 → 69.9。"""
     t = sc.score_technical(row(), 0.08, 0.02, P)
     assert t["factors"]["industry_rs"] == 50 and t["factors"]["stock_rs"] == 0
     assert t["volume_price_rule"] == "溫和放量上漲收強"
-    assert t["weighted"] == pytest.approx(73.35) and t["adx_coef"] == 1.0
-    assert t["overheat"] == 0 and t["score"] == pytest.approx(73.35)
+    assert t["weighted"] == pytest.approx(69.9) and t["adx_coef"] == 1.2
+    assert t["overheat"] == 0 and t["score"] == pytest.approx(83.88)
+    t2 = sc.score_technical(row(adx14=20), 0.08, 0.02, P)
+    assert t2["adx_coef"] == 1.0 and t2["score"] == pytest.approx(69.9)
 
 
 @pytest.mark.parametrize("kw,want", [
@@ -189,27 +194,13 @@ def test_chips_consensus(f, t, dl, want):
     assert c["factors"]["consensus_5d"] == want
 
 
-# ---------- 超跌反彈（B4.4） ----------
+# ---------- 超跌反彈（v2.2 起移除） ----------
 
-def test_rebound_scores():
-    r = row(ret_20d=-0.12, rsi14=30, chg_1d=0.01, vol_ratio_1d=1.0, macd_hist=-0.5, macd_hist_5d_ago=-0.4)
-    assert sc.rebound_score(r, "neutral", True, False, P)[0] == 50
-    r2 = row(ret_20d=-0.12, rsi14=30, chg_1d=0.01, vol_ratio_1d=1.3, macd_hist=-0.3, macd_hist_5d_ago=-0.5)
-    assert sc.rebound_score(r2, "neutral", True, False, P)[0] == 100
-    assert sc.rebound_score(r2, "risk_off", True, False, P)[0] == 0
-    assert sc.rebound_score(row(ret_20d=-0.12, rsi14=36), "neutral", True, False, P)[0] == 0
-    # 價格未確認：下跌且收盤（100 × 0.97 = 97）< MA5 105
-    assert sc.rebound_score(row(ret_20d=-0.12, rsi14=30, chg_1d=-0.01, ma20_gap=-0.03), "neutral", True, False, P)[0] == 0
-
-
-def test_rebound_entry_gates():
-    r = row(ret_20d=-0.12, rsi14=30, below_ma60_days=3, mdd_20d=-0.2, beta_60d=1.5)
-    fails = sc.rebound_entry(r, 50, 0, "neutral", P)
-    assert any("MA60" in f for f in fails)
-    assert sc.rebound_entry(row(below_ma60_days=2, mdd_20d=-0.2, beta_60d=1.5), 50, 0, "neutral", P) == []
-    assert any("Beta" in f for f in sc.rebound_entry(row(beta_60d=1.9), 50, 0, "neutral", P))
-    assert any("回撤" in f for f in sc.rebound_entry(row(mdd_20d=-0.25), 50, 0, "neutral", P))
-    assert any("過熱" in f for f in sc.rebound_entry(row(), 50, 20, "neutral", P))
+def test_rebound_disabled():
+    r = row(ret_20d=-0.12, rsi14=30, chg_1d=0.01, vol_ratio_1d=1.3, macd_hist=-0.3, macd_hist_5d_ago=-0.5)
+    assert "rebound" not in P.strategy
+    assert sc.rebound_score(r, "neutral", True, False, P)[0] == 0
+    assert sc.rebound_entry(r, 50, 0, "neutral", P) != []
 
 
 # ---------- 篩選（B3） ----------
@@ -224,6 +215,34 @@ def test_trend_entry_gates():
     assert any("不追買：收盤" in f for f in sc.trend_entry(row(ma20_gap=0.16), 60, P))
     # ATR% 9% → 權重上限 0.6% ÷ (2.5 × 9%) = 2.67% < 3%
     assert any("ATR" in f for f in sc.trend_entry(row(atr_pct=0.09), 60, P))
+    # 大盤濾網（W5，只用在 A 層）：大盤收盤 ≤ MA20 → 不買
+    assert any("大盤" in f for f in sc.trend_entry(row(), 60, P, market_ok=False))
+    assert sc.trend_entry(row(), 60, P, market_ok=True) == []
+
+
+def test_chips_buy_conditions():
+    good = sc.score_chips(chips_row(), "上市", P)
+    assert sc.chips_buy_fails(chips_row(), good, "上市", P) == []
+    weak = sc.score_chips(chips_row(foreign_net_5d=-100), "上市", P)
+    assert any("外資" in f for f in sc.chips_buy_fails(chips_row(foreign_net_5d=-100), weak, "上市", P))
+    no_t = sc.score_chips(chips_row(trust_net_5d=0), "上市", P)
+    assert any("投信" in f for f in sc.chips_buy_fails(chips_row(trust_net_5d=0), no_t, "上市", P))
+    assert sc.chips_buy_fails({}, {"score": None, "factors": {}, "skipped": []}, "上市", P) != []
+
+
+def test_assign_tier():
+    """A：門檻與籌碼都過；B：技術 ≥ 30、AI > 50、站上 MA20、RSI ≤ 80、無量能停滯；C：AI > 50、漲幅 ≤ 7%。"""
+    r = row()
+    base = {"eligibility_fails": [], "trend_entry_fails": [], "chips_buy_fails": [], "ai_momentum": 60.0,
+            "tech": {"score": 40.0}}
+    assert sc.assign_tier(base, r, P) == "A"
+    b = {**base, "trend_entry_fails": ["技術分"]}
+    assert sc.assign_tier(b, r, P) == "B"
+    assert sc.assign_tier({**b, "tech": {"score": 29.9}}, r, P) == "C"
+    assert sc.assign_tier({**b, "ai_momentum": 50.0}, r, P) is None
+    assert sc.assign_tier(b, row(ma20_gap=-0.01), P) == "C"
+    assert sc.assign_tier(b, row(chg_1d=0.08), P) is None
+    assert sc.assign_tier({**base, "eligibility_fails": ["x"]}, r, P) is None
 
 
 def test_eligibility():
@@ -310,25 +329,20 @@ def test_score_day_end_to_end():
     # 新聞、籌碼沒有 → 技術、產業、風險依比例放大（0.30、0.15、0.15 → 0.5、0.25、0.25）
     p = st["ai_parts"]
     assert st["ai_momentum"] == pytest.approx(0.5 * p["tech"] + 0.25 * p["industry"] + 0.25 * p["risk"], abs=0.01)
-    assert any("新聞模式 off" in n for n in res["notes"]) and any("籌碼" in n for n in res["notes"])
+    assert any("新聞模式" in n for n in res["notes"]) and any("籌碼" in n for n in res["notes"])
     # 流動性後 20%：每個子產業成交金額最小的那檔（1e9）中，103 檔（這裡 15 檔）百分位最低的 3 檔不合格
     bad = [c for c, s in res["stocks"].items() if any("後 20%" in f for f in s["eligibility_fails"])]
     assert set(bad) == {"S10", "S20", "S30"}
+    assert all(s["tier"] in ("A", "B", "C", None) for s in res["stocks"].values())
+    assert all(s["tier"] is None for c, s in res["stocks"].items() if c in bad)
 
 
-def test_select_industries_needs_four_trend_stocks():
-    res = {"industries": [
-        {"sub_industry": "A", "score": 90, "rank": 1, "n_trend_eligible": 5},
-        {"sub_industry": "B", "score": 80, "rank": 2, "n_trend_eligible": 3},
-        {"sub_industry": "C", "score": 70, "rank": 3, "n_trend_eligible": 4},
-        {"sub_industry": "D", "score": 60, "rank": 4, "n_trend_eligible": 4},
-        {"sub_industry": "E", "score": 50, "rank": 5, "n_trend_eligible": 4},
-        {"sub_industry": "F", "score": 40, "rank": 6, "n_trend_eligible": 4},
-        {"sub_industry": "G", "score": 30, "rank": 7, "n_trend_eligible": 2},
-        {"sub_industry": "H", "score": 20, "rank": 8, "n_trend_eligible": 1}]}
+def test_select_industries_top6_without_threshold():
+    """V2：主力子產業 = 產業動能前 6 名，不看可買檔數（名額不足由 B、C 層遞補）。"""
+    res = {"industries": [{"sub_industry": x, "score": 90 - 10 * i, "rank": i + 1, "n_trend_eligible": i % 3}
+                          for i, x in enumerate("ABCDEFGH")]}
     sel = sc.select_industries(res, P)
-    # 4 檔以上的只有 A C D E F（5 個）→ 第 10 名內補一個 3 檔的 B
-    assert sel["selected"] == ["A", "B", "C", "D", "E", "F"] and sel["relaxed_to_three"] == ["B"]
+    assert sel["selected"] == list("ABCDEF") and sel["relaxed_to_three"] == []
 
 
 def test_save_scores_roundtrip(tmp_path):
