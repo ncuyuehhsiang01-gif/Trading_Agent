@@ -12,7 +12,11 @@
 
 休市日來源：`trade_holidays.csv`（進 git），內容取自 TWSE 休市日 OpenAPI。
 執行時不連網，確保結果可重現；要更新清單時執行 `python trade_calendar.py --update`。
-颱風等臨時休市不在官方預排清單中，發生時手動在 CSV 加一列（--update 會保留手動加的列）。
+颱風等臨時休市不在官方預排清單中（A-N39，10/23 颱風休市當晚因此產不出檔）：
+  - 當天緊急補登（輪值）：`python trade_calendar.py --add-holiday 2026-11-05 --name 颱風停止上班`
+    → 寫進 `state/holidays_extra.csv`（config.HOLIDAYS_EXTRA_PATH；不進 git、不改程式版本，兩台電腦都要做）；
+  - 之後由 B 以 PR 補進 `trade_holidays.csv`（`--add-holiday … --permanent` 直接寫進 CSV；--update 會保留手動加的列）。
+測試改用 tests/fixtures 的日曆時（config.HOLIDAYS_PATH 不是預設值），不讀 state/holidays_extra.csv。
 """
 from __future__ import annotations
 
@@ -70,8 +74,53 @@ def _load_holidays(path: str) -> tuple[frozenset, frozenset]:
     return frozenset(days), frozenset(d.year for d in days)
 
 
+DEFAULT_HOLIDAYS_PATH = "trade_holidays.csv"
+
+
+def _extra_path() -> str | None:
+    """臨時休市補登檔；只在使用正式日曆（config.HOLIDAYS_PATH 為預設值）時讀。"""
+    x = getattr(config, "HOLIDAYS_EXTRA_PATH", None)
+    if not x or config.HOLIDAYS_PATH != DEFAULT_HOLIDAYS_PATH:
+        return None
+    return x if _resolve(x).exists() else None
+
+
+@lru_cache(maxsize=None)
+def _load_extra(path: str) -> frozenset:
+    days = set()
+    with open(_resolve(path), encoding="utf-8-sig", newline="") as f:
+        for row in csv.DictReader(f):
+            if (row.get("date") or "").strip():
+                days.add(date.fromisoformat(row["date"].strip()))
+    return frozenset(days)
+
+
 def _holidays() -> frozenset:
-    return _load_holidays(config.HOLIDAYS_PATH)[0]
+    days = _load_holidays(config.HOLIDAYS_PATH)[0]
+    extra = _extra_path()
+    return days | _load_extra(extra) if extra else days
+
+
+def add_holiday(d: date, name: str = "臨時休市", note: str = "", permanent: bool = False) -> Path:
+    """補登一天休市（颱風等）。permanent = False 寫 state/holidays_extra.csv（緊急、不進 git），
+    True 寫 trade_holidays.csv（之後走 PR）。已經有這一天就不重複寫。回傳寫入的檔案。"""
+    d = date.fromisoformat(str(d))
+    path = _resolve(config.HOLIDAYS_PATH if permanent else config.HOLIDAYS_EXTRA_PATH)
+    rows = {}
+    if path.exists():
+        with open(path, encoding="utf-8-sig", newline="") as f:
+            for row in csv.DictReader(f):
+                rows[row["date"].strip()] = row
+    rows.setdefault(d.isoformat(), {"date": d.isoformat(), "name": name, "note": note})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["date", "name", "note"])
+        w.writeheader()
+        for k in sorted(rows):
+            w.writerow({c: rows[k].get(c, "") for c in ("date", "name", "note")})
+    _load_holidays.cache_clear()
+    _load_extra.cache_clear()
+    return path
 
 
 def _check_covered(d: date) -> None:
@@ -203,7 +252,19 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description="交易日曆（B1）")
     ap.add_argument("--now", help="模擬的台北時間，例如 2026-10-25T20:00")
     ap.add_argument("--update", action="store_true", help="從 TWSE 更新休市日清單")
+    ap.add_argument("--add-holiday", metavar="YYYY-MM-DD", help="補登臨時休市（颱風等），預設寫 state/holidays_extra.csv")
+    ap.add_argument("--name", default="颱風停止上班", help="--add-holiday 的名稱")
+    ap.add_argument("--permanent", action="store_true", help="--add-holiday 改寫進 trade_holidays.csv（之後走 PR）")
     args = ap.parse_args(argv)
+
+    if args.add_holiday:
+        path = add_holiday(args.add_holiday, args.name, "臨時休市", args.permanent)
+        d = date.fromisoformat(args.add_holiday)
+        print(f"已補登 {d} 休市（{args.name}）→ {path}")
+        print(f"  {d} 是交易日？{is_trade_date(d)}；之後的第一個交易日：{_step(d, 1)}")
+        if not args.permanent:
+            print("  另一台電腦也要執行同一行；之後請 B 以 PR 補進 trade_holidays.csv（--permanent）")
+        return
 
     if args.update:
         n = update_holidays()
