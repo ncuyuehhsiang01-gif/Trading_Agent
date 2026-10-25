@@ -38,8 +38,14 @@ FREE_INT_MAX = 30          # 30 以下、不帶 % 的整數（天數、檔數、
 
 
 def _unavailable(msg: str):
-    import run_all
-    return run_all.SourceUnavailable(msg)
+    """回傳 run_all 實際在用的 SourceUnavailable。直接執行 `python run_all.py` 時 run_all 是 __main__，
+    `import run_all` 會載入第二份模組、例外類別不同，run_all 抓不到 → 印 Traceback 並顯示「失敗」（10/23 前的外觀問題）。"""
+    import sys
+    cls = getattr(sys.modules.get("__main__"), "SourceUnavailable", None)
+    if not (isinstance(cls, type) and issubclass(cls, Exception)):
+        import run_all
+        cls = run_all.SourceUnavailable
+    return cls(msg)
 
 
 def _p(rel) -> Path:

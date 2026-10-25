@@ -4,7 +4,7 @@
 1. scoring.score_day(d) → 103 檔分數，存 state/scores_<d>.json
 2. 持股紀錄：exits.update_positions（新進場的買進價、最高收盤、停損）
 3. 第一天（沒有持股）：allocation.allocate 建完整組合
-   之後：exits.daily_exits（停損、預警、MOPS、超限減碼）；週末再 exits.weekly_adjust（子產業降碼、換股、超跌反彈轉換）；
+   之後：exits.daily_exits（停損、籌碼轉弱、跌破 MA20、MOPS、超限減碼）；週末再 exits.weekly_adjust（子產業降碼、換股、全池最佳重選）；
    allocation.allocate 只補空位（本週主力子產業內）
 4. 產生 sources／observations（observations.build_facts：市場層、組合、個股含籌碼；A5' 再加 14 個子產業事實、
    新聞模式開啟時加新聞事實）、market_view、inferences、decisions、no_trade_decisions；
@@ -31,8 +31,14 @@ AGENT_NAME = "scoring"
 
 
 def _unavailable(msg: str):
-    import run_all
-    return run_all.SourceUnavailable(msg)
+    """回傳 run_all 實際在用的 SourceUnavailable。直接執行 `python run_all.py` 時 run_all 是 __main__，
+    `import run_all` 會載入第二份模組、例外類別不同，run_all 抓不到 → 印 Traceback 並顯示「失敗」（10/23 前的外觀問題）。"""
+    import sys
+    cls = getattr(sys.modules.get("__main__"), "SourceUnavailable", None)
+    if not (isinstance(cls, type) and issubclass(cls, Exception)):
+        import run_all
+        cls = run_all.SourceUnavailable
+    return cls(msg)
 
 
 def st_ai(scores: dict, c: str) -> float:
@@ -94,7 +100,7 @@ def _market_view(regime: dict, decisions: list[dict], state: dict, prev_close: d
     pt = "、".join(f"{k} {v:g}" for k, v in parts.items() if v is not None) or "沒有市場層資料"
     return {"basis_refs": basis,
             "logic": (f"市場狀態依風險表市場項（TAIEX 對 MA20、波動率百分位、美股前一晚）加權為 {regime.get('score')}"
-                      f"（{pt}），判定 {label}；本隊持股檔數與現金不隨市場狀態改變，只影響超跌反彈股與風險控管分數。"
+                      f"（{pt}），判定 {label}；市場狀態只影響風險控管分數；目標現金依 TAIEX 5 日報酬調整（3%–10%，第一天 6%）。"
                       f"依產業動能選 {n_ind} 個主力子產業，目標現金 {_pct(cash_t)}；以 T-1 收盤價試算，"
                       f"委託淨{'買' if nf >= 0 else '賣'} {abs(nf):,.0f} 元、委託後現金 {_pct(cash)}、持股 {p['n_holdings']} 檔"),
             "regime": label, "stance": stance,
