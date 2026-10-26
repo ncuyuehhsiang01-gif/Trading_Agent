@@ -175,7 +175,7 @@ code,date,foreign_net_5d,foreign_net_20d,trust_net_5d,trust_net_20d,dealer_net_5
 
 ### 新聞分數 `data/news_scores/{d}.csv`、`{d}_items.jsonl`、`{d}.meta.json`（P-A18，v1.7；B13 `news_scoring.py`）
 
-`d` = 收集日，與特徵檔同一天（晚上版 T-1 = d 讀 `{d}`）。cutoff = min(執行時間, d 的 `config.NEWS_SCORE_CUTOFF` 22:00)（10/23 起排程改 22:00）。
+`d` = **最近一個 ≤ 收集日的交易日**（= 晚上版的 T-1，與特徵檔同一天；A 讀 `{T-1}`）。交易日執行時就是收集日；休市日執行（例：10/26 補假、颱風）時寫到前一個交易日的檔名，該日當晚的舊結果移到 `data/news_scores/history/{d}_cutoff<時間>.*`，meta 另記 `collect_date`（A-N40，10/26）。cutoff = min(執行時間, 收集日的 `config.NEWS_SCORE_CUTOFF` 22:00)。
 csv 只在完成時寫出（先寫暫存檔再改名）；LLM 全部失敗 → 只寫 meta（`status = failed`）並刪掉同一天較早的 csv。
 csv 不存在或 meta `status = failed` → A 端新聞權重 0。
 

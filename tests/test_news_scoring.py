@@ -261,3 +261,27 @@ def test_fatal_402_stops_immediately(env, monkeypatch):
     assert any("LLM 無法使用" in n for n in res["notes"])
     assert ns.is_fatal_error(RuntimeError("400 INVALID_ARGUMENT API key not valid. API_KEY_INVALID"))
     assert not ns.is_fatal_error(RuntimeError("503 UNAVAILABLE"))
+
+
+def test_holiday_run_writes_t1_key(env):
+    """A-N40：休市日（例：10/25 週日、10/26 補假）執行 → 分數寫到最近一個交易日（晚上版的 T-1）的檔名，
+    A 讀 {T-1}.csv 拿到最新新聞；該交易日當晚的舊結果移到 history/。"""
+    from datetime import date, datetime
+    hol = date(2026, 10, 25)                                   # 週日
+    key = ns.score_key_date(hol)
+    assert key < hol and ns.score_key_date(date(2026, 10, 20)) == date(2026, 10, 20)
+    out = env / "news_scores"
+    out.mkdir(exist_ok=True)
+    (out / f"{key}.csv").write_text("code,news_score\n2330,1\n", encoding="utf-8")
+    (out / f"{key}.meta.json").write_text(json.dumps({"status": "ok", "cutoff": f"{key}T22:00:00+08:00"}), encoding="utf-8")
+    with open(env / "news" / f"{hol}.jsonl", "w", encoding="utf-8") as f:
+        for n in NEWS[:4]:
+            f.write(json.dumps(dict(n, published_at="2026-10-25T10:00:00+08:00"), ensure_ascii=False) + "\n")
+    now = datetime(2026, 10, 25, 22, 5, tzinfo=ns.TZ)
+    res = ns.build(hol, llm=FakeLLM(), now=now, params=PRM)
+    assert res["files"][0].endswith(f"{key}.csv") and any("不是交易日" in n for n in res["notes"])
+    meta = json.loads((out / f"{key}.meta.json").read_text(encoding="utf-8"))
+    assert meta["collect_date"] == str(hol) and meta["cutoff"].startswith("2026-10-25T22:00")
+    assert not (out / f"{hol}.csv").exists()
+    hist = sorted(p.name for p in (out / "history").iterdir())
+    assert hist == [f"{key}_cutoff{str(key).replace('-', '')}_2200.csv", f"{key}_cutoff{str(key).replace('-', '')}_2200.meta.json"]
