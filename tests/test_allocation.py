@@ -243,3 +243,37 @@ def test_last_resort_d_level_reaches_20():
     a = alloc(s, pc)
     assert len(a.shares) == 20 and {c for c, t in a.tiers.items() if t == "D"} == {"901", "902"}
     assert any("最後補足層" in x for x in a.steps)
+
+
+
+def test_min_own_stock_per_main_industry():
+    """策略組 10/27：主力子產業 A、B 層沒有股票時，保留 1 檔本子產業 C 層；完全沒有才由其他子產業遞補。"""
+    def tier(i, j):
+        if i == 5:
+            return "C" if j == 5 else None                   # S5：只有 1 檔 C 層（分數最低）
+        if i == 7:
+            return "C"
+        return "A" if i < 6 else None
+    s, pc = universe(tier=tier)
+    a = alloc(s, pc)
+    s5 = [c for c in a.shares if s["stocks"][c]["sub_industry"] == "S5"]
+    assert s5 == ["505"] and a.slot_sub["505"] == "S5" and a.slot_rank["505"] == 1
+    assert any("保留本子產業 C 層 505" in x for x in a.steps)
+
+
+def test_fill_mode_rank_gives_full_weight_by_score():
+    """fill_mode = rank：預算不足時依 AIMomentumScore 由高到低給足權重，預算用完就停（仍 ≥ 20 檔）。"""
+    import copy
+    P2 = copy.deepcopy(P)
+    P2.strategy["weights"]["fill_mode"] = "rank"
+    s, pc = universe()
+    h = {f"{i}0{j}": 100_000 for i in range(6) for j in range(3)}      # 18 檔續抱、每檔 1%（現金 82%）
+    h.update({"700": 4_000_000, "701": 4_000_000})                        # 再 2 檔 4%，共 20 檔
+    state = {"as_of": "2026-10-28", "nav": NAV, "cash": NAV * 0.10, "holdings": h}
+    keep = set(h)
+    a = al.allocate(s, state, pc, P2, etf_holdings={}, keep=keep, kept_roles={c: "main" for c in keep},
+                    best=["700", "701"])
+    new = {c: w for c, w in a.weights.items() if c not in h}
+    assert new and min(new.values()) >= 0.02                               # 給足權重，不切碎
+    assert any("fill_mode = rank" in n or "給足權重" in n for n in a.notes)
+    assert len(a.shares) >= 20

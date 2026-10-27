@@ -82,8 +82,8 @@ chips_buy:                      # B4.2 籌碼面買進條件 4 項（只用在 A
   consensus_min: 50             # 三大法人 5 日一致性分數 ≥ 50
 
 tiers:                          # B3 三層遞補（10/22；U2、U13、U14、W6）
-  chips_min: -20                # 任何層級（含 D）買進：籌碼分數 ≥ 出場門檻 exits.chips_exit_max（v3.2.1，A 暫定、待策略組確認；
-                                #   10/27 6415 以 −22.5 買進、當晚即符合籌碼出場）；籌碼 N/A 不擋
+  chips_min: -10                # 任何層級（含 D）買進：籌碼分數 ≥ −10（v3.2.2，A 暫定、待策略組確認）；出場仍是 < −20，
+                                #   中間留 10 分緩衝，避免「今天買、明天籌碼出場」（10/28 的 3036 以 −20.0 買進）；籌碼 N/A 不擋
   B:                            # A 層不足 4 檔時，同子產業內依 AIMomentumScore 遞補
     tech_min: 30
     ai_min: 50                  # AIMomentumScore > 50
@@ -100,6 +100,7 @@ tiers:                          # B3 三層遞補（10/22；U2、U13、U14、W6�
 
 holdings:                       # B5 檔數（A9）
   per_industry: 4               # 6 個主力子產業 × 4 檔
+  min_own_per_industry: 1       # 每個主力子產業至少保留 1 檔自己的股票（A、B 層沒有時用本子產業 C 層）；本子產業完全沒有可用股票才由其他子產業遞補（策略組 10/27）
   best_n: 2                     # 全池最佳 2 檔（需 A 或 B 層，與主力重疊時加權、不另補，U3）
   target: 26
   total_min: 20                 # 官方下限
@@ -111,6 +112,9 @@ weights:                        # B6 權重（A9；以下比例占「可投資�
   combined_cap: 0.10            # 主力＋全池最佳合併上限（U4）
   leftover_top_n: 5             # 剩餘預算平均分給 AIMomentumScore 前 5 檔（單檔 ≤ stock_cap）
   adjust_min: 0.005             # 續抱股權重變動 ≥ 0.5 個百分點才下單（U15，每週調整日）
+  fill_mode: rank               # 新買進預算不足時：scale = 等比例縮小；rank = 依 AIMomentumScore 由高到低給足權重、放不下的跳過（仍保證 ≥ 20 檔；v3.2.2，A 暫定）
+  fill_rank_below: 0.80         # rank 模式只在「可用預算 ÷ 想買金額 < 80%」時啟用；差一點（例如第一天差 1–2% 手續費與緩衝）仍等比例縮小
+  fill_min_position: 0.02       # rank 模式：給足後剩下的預算 ≥ 2% 淨值 → 給下一順位；不到 2% 留為現金（不買零頭）
   stock_cap: 0.10               # 個股上限（占淨值）
   stock_cap_overrides: {"2330": 0.10}   # 2330 與其他相同（U12）；B14 讀這個 key
   industry_cap: 0.25            # 子產業上限（占淨值）
@@ -133,7 +137,8 @@ exits:                          # B8 停損與出場（A10）
   fixed_stop_pct: 0.08
   trail_k: 2.0                  # 移動停損 = 進場後最高收盤 − 2.0 × ATR14；不收緊、不放寬（S5）
   chips_exit_max: -20           # 籌碼總分 < −20 → 出場（每日，U7）
-  ma20_break_days: 2            # 連續 2 個交易日收盤 < MA20 → 出場（暫定 W3）
+  ma20_break_days: 2            # 連續 2 個交易日收盤 < MA20 → 出場（W3）
+  ma20_break_tiers: [A, B]      # 只對買進時為 A、B 層的持股適用（策略組 10/27 選 b）；C、D 層與層級不明的不適用
   max_hold_days: null           # W4（策略組 10/23）不採用持有 20 日出場；填數字（例如 20）才啟用：持有滿 N 個交易日，仍是主力前 4 名或全池最佳 → 重新計時，否則出場
 
 news:                           # B10（B13 讀 heat_weights、item_weights）

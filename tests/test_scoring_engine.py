@@ -5,7 +5,7 @@
 """
 import csv
 import json
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
@@ -139,3 +139,16 @@ def test_counter_evidence_texts():
     assert scoring_engine._market_ce("neutral", 0, "increase", 0.06) is None
     v = {"own_codes": [], "fill_codes": ["2409"]}
     assert "0 檔" in scoring_engine._ind_alloc_text(v) and "2409" in scoring_engine._ind_alloc_text(v)
+
+
+
+def test_fill_tiers_from_planned_and_scores(tmp_path, monkeypatch):
+    """v3.2.2：持股的買進層級先用昨晚記下的 planned_tiers；舊持股從進場日前一交易日的分數檔補上。"""
+    monkeypatch.setattr(config, "STATE_DIR", str(tmp_path))
+    import trade_calendar as tc
+    d0 = tc._step(date(2026, 10, 27), -1).isoformat()
+    (tmp_path / f"scores_{d0}.json").write_text(json.dumps({"stocks": {"B1": {"tier": "C"}}}), encoding="utf-8")
+    pos = {"A1": {"entry_date": "2026-10-27"}, "B1": {"entry_date": "2026-10-27"}, "C1": {"tier": "A"}}
+    notes = scoring_engine.fill_tiers(pos, {"A1": "B"})
+    assert pos["A1"]["tier"] == "B" and pos["B1"]["tier"] == "C" and pos["C1"]["tier"] == "A"
+    assert any("B1" in n for n in notes)

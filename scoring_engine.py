@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import json
 import math
 from datetime import date
 from pathlib import Path
@@ -78,6 +79,32 @@ def add_industry_facts(facts, scores: dict, d: date) -> list[str]:
                 f"{_pct_s(it.get('ret_20d'))}、近 5 日 {_pct_s(it.get('ret_5d'))}；相對 {bench} 20 日 "
                 f"{_pct_s(it.get('rs20'))}、5 日 {_pct_s(it.get('rs5'))}（{d}，還原價）")
         facts.group_obs[sub] = facts.add(f"O_sub_{i}", "industry", text, vals, refs)
+    return notes
+
+
+def fill_tiers(positions: dict, planned: dict) -> list[str]:
+    """持股的買進層級（MA20 出場只適用 A、B 層，v3.2.2）：先用昨晚 D-Plan 記下的層級；舊持股沒有紀錄時，
+    從進場日前一個交易日的分數檔（state/scores_<T-1>.json，即買進當時的依據）補上。"""
+    import trade_calendar as tc
+    notes, cache = [], {}
+    for c, o in positions.items():
+        if o.get("tier"):
+            continue
+        t = planned.get(c)
+        if t is None and o.get("entry_date"):
+            try:
+                d0 = tc._step(date.fromisoformat(o["entry_date"]), -1)
+                if d0 not in cache:
+                    p = Path(config.STATE_DIR)
+                    p = (p if p.is_absolute() else Path(__file__).resolve().parent / p) / f"scores_{d0.isoformat()}.json"
+                    cache[d0] = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+                t = ((cache[d0].get("stocks") or {}).get(c) or {}).get("tier")
+                if t:
+                    notes.append(f"{c} 的買進層級由 {d0} 的分數檔補上：{t} 層")
+            except (ValueError, OSError, json.JSONDecodeError):
+                t = None
+        if t:
+            o["tier"] = t
     return notes
 
 
@@ -188,6 +215,7 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
     strat = ex.update_positions(prev, state, d, official, atr, planned, subs, P, corp=ex.load_corp_actions(d),
                                 below_ma20=below)
     positions = strat["positions"]
+    notes += fill_tiers(positions, (prev.get("planned_tiers") or {}).get(d.isoformat()) or {})
 
     # 出場與每週調整
     plan = ex.ExitPlan()
@@ -362,7 +390,9 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
         warn = "；".join(f"{c} {w}" for c, w in plan.warnings.items())
         inferences.append({"inf_id": iid, "premise_refs": market_refs,
                            "logic": ("續抱規則：未觸發停損（買進價 × 92% 與買進價 − 2.5 × ATR 取高者，再與移動停損取高者）、"
-                                     "籌碼分數 < −20、連續 2 日跌破 MA20、持有 20 日到期、MOPS 重大負面與個股上限，"
+                                     "籌碼分數 < −20、連續 2 日跌破 MA20（A、B 層持股）"
+                                     + ("、持有 20 日到期" if P.strategy["exits"].get("max_hold_days") else "")
+                                     + "、MOPS 重大負面與個股上限，"
                                      "且每週調整權重差距未達 0.5 個百分點的持股維持不動，以避免不必要的交易成本（選股設計 B8、B9）"
                                      + (f"；{warn}" if warn else ""))[:1000],
                            "conclusion": f"{len(keep_list)} 檔續抱", "counter_evidence": None})
@@ -378,6 +408,7 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
     roles_t = {c: a.roles.get(c, (positions.get(c) or {}).get("role", "main")) for c in a.shares}
     strat.setdefault("planned", {})
     strat["planned"] = {run.trade_date.isoformat(): roles_t}
+    strat["planned_tiers"] = {run.trade_date.isoformat(): {c: a.tiers.get(c) for c in a.shares if a.tiers.get(c)}}
     if save:
         ex.save_strategy(strat)
     notes.append(f"評分引擎：入選子產業 {len(a.industries)} 個、新買 {len(new_codes)} 檔、賣出 {len(plan.sells)} 檔、"
