@@ -90,7 +90,7 @@ def _state(h, price=100.0):
 
 def test_stop_chips_and_ma20_exits():
     pos = {"A": {"stop": 101.0, "init_stop": 95.0, "trail_stop": 101.0}, "B": {"stop": 90.0},
-           "C": {"stop": 90.0, "below_ma20_days": 2}, "E": {"stop": 90.0, "below_ma20_days": 1}}
+           "C": {"stop": 90.0, "below_ma20_days": 2, "tier": "B"}, "E": {"stop": 90.0, "below_ma20_days": 1, "tier": "A"}}
     scores = scores_of([st("A", "S1", 60), st("B", "S1", 60, chips=-20.1), st("C", "S2", 60), st("E", "S2", 70)],
                        {"S1": 1, "S2": 2})
     h = {"A": 1000, "B": 1000, "C": 1000, "E": 1000}
@@ -206,3 +206,13 @@ def test_strategy_file_roundtrip(tmp_path, monkeypatch):
     ex.save_strategy({"as_of": "2026-10-28", "positions": {}, "weekly": {}})
     assert ex.load_strategy(date(2026, 10, 28))["as_of"] == "2026-10-27"
     assert ex.load_strategy(date(2026, 10, 27)) == {"as_of": None, "positions": {}, "weekly": {}}
+
+
+def test_ma20_exit_only_for_a_b_tiers():
+    """策略組 10/27 選 (b)：連續 2 日跌破 MA20 只對買進時為 A、B 層的持股出場；C、D 層與層級不明者續抱。"""
+    pos = {"A": {"stop": 1.0, "below_ma20_days": 2, "tier": "A"}, "C": {"stop": 1.0, "below_ma20_days": 3, "tier": "C"},
+           "U": {"stop": 1.0, "below_ma20_days": 2}}
+    scores = scores_of([st(c, "S1", 60) for c in pos], {"S1": 1})
+    h = {c: 1000 for c in pos}
+    plan = ex.daily_exits(pos, scores, _state(h), {c: 100.0 for c in h}, P, mops={})
+    assert "MA20" in plan.sells["A"] and "C" not in plan.sells and "U" not in plan.sells

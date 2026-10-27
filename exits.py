@@ -6,7 +6,7 @@
 2. 停損：T-1 收盤 ≤ max(初始停損, 移動停損) → SELL_ALL；初始停損 = max(買進價 × (1 − 8%), 買進價 − 2.5 × ATR14)（W2）；
    移動停損 = max(昨日移動停損, 最高收盤 − 2.0 × ATR14)。
 3. 籌碼分數 < −20 → SELL_ALL（U10）。
-4. 連續 2 日收盤跌破 MA20 → SELL_ALL（W3）。
+4. 連續 2 日收盤跌破 MA20 → SELL_ALL（W3；只適用買進時為 A、B 層的持股，`exits.ma20_break_tiers`，策略組 10/27）。
 5. 持有滿 N 個交易日（`exits.max_hold_days`；W4 策略組不採用 → null 不檢查）：仍是主力子產業前 4 名或全池最佳 → 重新計時；否則 SELL_ALL。
 6. MOPS 重大負面 → SELL_ALL。
 7. 個股漲價超過上限（10%）→ 隔日 TRIM 回上限（C9）。
@@ -223,8 +223,9 @@ def daily_exits(positions: dict, scores: dict, state: dict, prev_close: dict[str
             plan.sells[c] = f"籌碼轉弱：籌碼分數 {chs:g} < {X['chips_exit_max']:g}（U10）"
             continue
         nb = o.get("below_ma20_days") or 0
-        if nb >= X["ma20_break_days"]:
-            plan.sells[c] = f"連續 {nb} 日收盤跌破 MA20（W3 暫定）"
+        mt = X.get("ma20_break_tiers")
+        if nb >= X["ma20_break_days"] and (mt is None or o.get("tier") in mt):
+            plan.sells[c] = f"連續 {nb} 日收盤跌破 MA20（W3；{o.get('tier')} 層持股）"
             continue
         if d is not None and X.get("max_hold_days") and o.get("hold_start"):
             try:
