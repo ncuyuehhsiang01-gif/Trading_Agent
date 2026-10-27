@@ -127,3 +127,15 @@ def test_market_and_industry_facts_are_cited(env, monkeypatch):
     assert buy_infs and all(set(i["premise_refs"]) & ind_ids for i in buy_infs)
     o = next(o for o in d["observations"] if o["topic"] == "industry")
     assert "相對 TAIEX" in o["statement"] and "benchmark_ret_20d" in o["values"]
+
+
+def test_counter_evidence_texts():
+    """v3.2.1：反向訊號由程式填入（技術分、籌碼為負、低於 MA20、C 層；市場 risk_off 卻淨買進）。"""
+    s = {"tech": {"score": -45.3}, "chips": {"score": -12.5}, "raw": {"ma20_gap": -0.021}}
+    ce = scoring_engine.stock_ce(s, "C", P)
+    assert "技術面分數 -45.3 為負" in ce and "籌碼分數 -12.5 為負" in ce and "低於 MA20" in ce and "C 層" in ce
+    assert scoring_engine.stock_ce({"tech": {"score": 60}, "chips": {"score": 50}, "raw": {"ma20_gap": 0.02}}, "A", P) is None
+    assert "risk_off" in scoring_engine._market_ce("risk_off", -54.3, "increase", 0.06)
+    assert scoring_engine._market_ce("neutral", 0, "increase", 0.06) is None
+    v = {"own_codes": [], "fill_codes": ["2409"]}
+    assert "0 檔" in scoring_engine._ind_alloc_text(v) and "2409" in scoring_engine._ind_alloc_text(v)

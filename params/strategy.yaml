@@ -82,6 +82,8 @@ chips_buy:                      # B4.2 籌碼面買進條件 4 項（只用在 A
   consensus_min: 50             # 三大法人 5 日一致性分數 ≥ 50
 
 tiers:                          # B3 三層遞補（10/22；U2、U13、U14、W6）
+  chips_min: -20                # 任何層級（含 D）買進：籌碼分數 ≥ 出場門檻 exits.chips_exit_max（v3.2.1，A 暫定、待策略組確認；
+                                #   10/27 6415 以 −22.5 買進、當晚即符合籌碼出場）；籌碼 N/A 不擋
   B:                            # A 層不足 4 檔時，同子產業內依 AIMomentumScore 遞補
     tech_min: 30
     ai_min: 50                  # AIMomentumScore > 50

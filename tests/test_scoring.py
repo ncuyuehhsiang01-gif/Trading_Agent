@@ -436,3 +436,14 @@ def test_news_on_but_missing_file_drops_weight(tmp_path, monkeypatch):
     assert res["stocks"]["S10"]["ai_momentum"] == pytest.approx(0.5 * p["tech"] + 0.25 * p["industry"] + 0.25 * p["risk"],
                                                                abs=0.01)
     assert any("沒有可用的新聞分數" in n for n in res["notes"])
+
+
+def test_chips_floor_blocks_any_tier():
+    """v3.2.1：籌碼分數 < tiers.chips_min（−20，與出場門檻一致）→ 任何層級都不買；籌碼 N/A 不擋。"""
+    r = row()
+    base = {"eligibility_fails": [], "trend_entry_fails": ["技術分"], "chips_buy_fails": [], "ai_momentum": 60.0,
+            "tech": {"score": 40.0}}
+    assert P.strategy["tiers"]["chips_min"] == P.strategy["exits"]["chips_exit_max"]
+    assert sc.assign_tier({**base, "chips": {"score": -22.5}}, r, P) is None
+    assert sc.assign_tier({**base, "chips": {"score": -20.0}}, r, P) == "B"
+    assert sc.assign_tier({**base, "chips": {"score": None}}, r, P) == "B"

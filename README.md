@@ -6,7 +6,7 @@ AI CUP 2026 玉山人工智慧公開挑戰賽「Agent 基金經理人」參賽�
 
 投資主題：**台灣 AI 供應鏈子產業動能輪動**。可投資範圍為策略組產業分類的 103 檔（14 個子產業）；每週選出 6 個主力子產業，每個子產業 4 檔（依 AIMomentumScore 排名給 4.50／4.05／3.45／3.00% 的固定權重，名額由 A → B → C 三層遞補）＋全池最佳 2 檔（各 +5%），目標 26 檔、20–30 檔（選股設計 v2.3）。
 
-> **目前狀態（2026-10-21）：開賽前開發中。** `main` 已含評分引擎版（A3'、A8、A9、A10）與 B12–B16（除權息、新聞量化、本隊門檻檢查、ETF 說明文件、重播）；10/22 晚 M3a 試運行通過後打 v3.0。LLM 敘述（A6，M3b 10/24）開發中；新聞量化與 ETF 說明文件待 LLM 額度實跑；10/25 18:00 凍結為開賽版 v3.2。
+> **目前狀態（2026-10-27）：初賽進行中（10/27–11/27）。** 開賽版 `v3.2`（新持股結構、LLM 一次呼叫版 `llm.mode: single`、新聞 `shadow`）於 10/26 晚交出第一份 D-Plan；10/27 起為 `v3.2.1`（買進籌碼下限、`counter_evidence` 由程式填入）。每天 22:00、08:05 自動執行，22:30 人工上傳。ETF 投資策略說明文件已於 10/24 繳交（PDF）。
 
 ---
 
@@ -63,9 +63,13 @@ AI CUP 2026 玉山人工智慧公開挑戰賽「Agent 基金經理人」參賽�
 | B12 除權息事件 | B | `corp_actions.py` | ✅ 10/21（PR #17） |
 | B16 歷史日期重播 | B | `scripts/replay.py` | ✅ 10/21（PR #17；M3a 10/22） |
 | B13 新聞量化（103 檔） | B | `news_scoring.py`、`prompts/news.md` | ✅ 10/21（PR #17；待 LLM 額度實跑） |
-| A5' 事實層加市場、子產業與新聞事實 | A | `observations.py`、`scoring_engine.py` | 🔲 10/23 |
+| A5' 事實層加市場、子產業與新聞事實 | A | `observations.py`、`scoring_engine.py` | ✅ 10/21（PR #18） |
 | B15 ETF 投資策略說明文件 | B | `etf_doc.py`、`prompts/etf_doc.md` | ✅ 10/21（PR #17；待 LLM 額度產出，10/24 繳交） |
-| A6 LLM 敘述與否決（一次呼叫版） | A | `agent_llm.py`、`llm.py`、`prompts/dplan_narrative.md` | ✅ 10/21（待付費金鑰實跑；**M3b** 10/24）；工具版（影子模式）未做 |
+| A6 LLM 敘述與否決（一次呼叫版） | A | `agent_llm.py`、`llm.py`、`prompts/dplan_narrative.md` | ✅ 10/21；10/25 付費金鑰實測後改 `single`（PR #25）；工具版（影子模式）未做 |
+| A13' 策略組 U1、W4 回覆、10/23 颱風休市 | A | `params/`、`trade_holidays.csv` | ✅ 10/23（PR #23） |
+| B 的 DataPack 官方檔名、落後時退回自算、`--add-holiday` 臨時休市補登 | B | `ledger.py`、`trade_calendar.py` | ✅ 10/24（PR #24） |
+| v3.2.1 買進籌碼下限 −20、`counter_evidence` 由程式填入、遞補名額說明 | A | `scoring.py`、`allocation.py`、`scoring_engine.py` | ✅ 10/27 |
+| B13 新聞分數檔名改為 T-1（休市日不讀到舊分數） | B | `news_scoring.py` | 🔲 PR `b/news-key`（新聞改 `on` 之前必須合併） |
 
 ### 版本
 
@@ -77,9 +81,10 @@ AI CUP 2026 玉山人工智慧公開挑戰賽「Agent 基金經理人」參賽�
 | **v1.0** | 2026-10-14 | `126bdee`（PR #5） | 正式規則：介面約定、交易日曆、官方價量、股數換算、D-Plan 驗證器（M1）、DataPack 帳務（PR #1–#5） |
 | **v2.0** | 2026-10-19 | `e27ec52`（PR #10） | 每日一鍵流程：保底 Agent、特徵、run_all、籌碼、市場層、事實層、Active Share、排程（M2；PR #6–#11） |
 | v2.1 | 2026-10-21 | `8fa224e`（PR #12） | 新聞與 MOPS 收集、特徵 31 欄、上櫃籌碼依日期回補 |
-| **v3.0** | 2026-10-22（預定） | M3a 試運行所用的 commit | 評分引擎版（策略 v3）：A3'、A8、A9、A10、A5'、B12、B14、B16 |
-| v3.1 | 2026-10-24（預定） | M3b 通過時的 commit | 新聞量化、ETF 說明文件與 LLM 敘述：B13、B15、A6 |
-| v3.2 | 2026-10-25 18:00（預定） | 凍結時的 commit | **開賽版** |
+| **v3.0** | 2026-10-22 | `8969a6d`（PR #19） | 評分引擎版（策略 v3、選股設計 v2.1 的結構）：A3'、A8、A9、A10、A5'、A6、B12–B16（M3a） |
+| v3.1 | — | （未打） | 原訂 M3b；新持股結構與 LLM 直接併入 `v3.2` |
+| **v3.2** | 2026-10-25 | `66dd496`（PR #23–#25） | **開賽版**：新持股結構（選股設計 v2.3）、U1／W4、10/23 颱風休市、DataPack 官方檔名、`llm.mode: single`、新聞 `shadow` |
+| v3.2.1 | 2026-10-27 | 合併 `a/v3.2.1` 的 commit | 買進籌碼下限 −20（與出場門檻一致）、`counter_evidence` 由程式填入、遞補名額說明 |
 
 - 版號規則：大版本 = 系統的主要階段（v1 正式規則、v2 每日流程、v3 評分引擎與策略 v3）；開賽後修 bug 或改參數用 v3.2.1、v3.2.2…，策略改版（例如新聞由影子模式轉為正式計分）用 v3.3。
 - 文件有自己的修訂號（例如計畫 v3.1、協作約定 v1.3.1、contracts v1.7、選股設計 v2.1），一律寫出文件名稱，不和程式版本混用。計畫 v3.x 與程式 v3.x 都對應策略 v3。
@@ -114,11 +119,10 @@ AI CUP 2026 玉山人工智慧公開挑戰賽「Agent 基金經理人」參賽�
 
 | 時間（台北） | 執行 | 內容 |
 | --- | --- | --- |
-| T-1 19:00–19:30 | 輪值人 | 下載 DataPack 放到 `state/`（只輸入資料，不決定交易） |
-| T-1 19:10 | `scripts/collect_daily.bat` | 官方價量、籌碼、市場層、除權息、新聞與 MOPS、新聞評分（B；新聞評分 19:38 前寫完） |
-| T-1 19:40 | `scripts/run_evening.bat` | 晚上版 `run_all`（下面的步驟 ①–⑧）→ 通知 → 備份；之後人工上傳 |
-| T 日 07:30 | `scripts/collect_daily.bat` | 再收集一次（上市資料補齊） |
-| T 日 07:45 | `scripts/run_morning.bat` | 清晨版：晚上沒交成功就補跑；有交過則用官方收盤價重算股數，不同就同檔名重產（**不重新評分、不改決策**） |
+| T-1 19:00 之後 | 輪值人 | 下載 DataPack，直接放進 `state/`（官方檔名 `DataPack_<編號>_<trade_date>.json` 即可；只輸入資料，不決定交易） |
+| T-1 22:00 | `scripts/daily_evening.bat` → `scripts/daily.py evening` | 依序：收集（官方價量、籌碼、市場層、除權息、新聞與 MOPS、新聞評分；上限約 20 分鐘）→ 晚上版 `run_all`（下面的步驟 ①–⑧）→ 備份 → 通知；前一步失敗也照跑 run_all |
+| T-1 22:30 | 輪值人 | 核對通知（錯誤 0、`code_version`）後上傳 `output/D-Plan_TEAM_11624_<T>.json` |
+| T 日 08:05 | `scripts/daily_morning.bat` → `scripts/daily.py morning` | 再收集一次 → 清晨版：晚上沒交成功就補跑；有交過則用官方收盤價重算股數，不同就同檔名重產（**不重新評分、不改決策**）；通知說股數改變才要重傳，08:55 截止 |
 | 週日 20:00 | `scripts/update_etf_holdings.bat` | 更新主動型 ETF 前 15 大持股（Active Share 用） |
 
 `run_all` 的步驟：
@@ -359,6 +363,8 @@ cd <專案路徑>\Trading_Agent
 - T-1 收盤價逐檔依序取：官方價量 → DataPack 持股收盤價 → yfinance 未還原收盤價。
 - 自算帳務斷鏈（少跑一天）時，自動依序補結算最多 `config.SETTLE_CATCHUP_MAX_DAYS`（5）個交易日。
 - 開賽第一天沒有 DataPack 時，不接續試運行的持股，以全現金起始。
+- DataPack 的結算日早於 T-1（官方還沒結算）時不使用，改用自算帳務並在通知警告，重新下載後重跑即可。
+- **颱風等臨時休市**：證交所公告後當天執行 `python trade_calendar.py --add-holiday YYYY-MM-DD --name 颱風停止上班`（寫進 `state/holidays_extra.csv`，兩台電腦都要做），否則當晚 T-1 會判錯、產不出 D-Plan；之後由 B 以 PR 補進 `trade_holidays.csv`。
 - 提交步驟尚未自動化（待官方確認提交方式），由輪值人在收件時間內上傳。
 
 | 結束代碼 | 意思（`contracts.md` ⑦） |
@@ -376,7 +382,7 @@ cd <專案路徑>\Trading_Agent
 | --- | --- |
 | `data/official/YYYY-MM-DD.csv`、`.sources.json` | 官方價量與來源資訊（`contracts.md` ②）；原始回應在 `raw/` |
 | `data/features/`、`data/chips/`、`data/market/`、`data/news/` | 特徵、籌碼、市場層、新聞（`contracts.md` ②） |
-| `state/datapack_YYYY-MM-DD.json` | 官方 DataPack（輪值人 19:00 後下載；檔名日期 = DataPack 的 trade_date） |
+| `state/DataPack_<編號>_YYYY-MM-DD.json` 或 `state/datapack_YYYY-MM-DD.json` | 官方 DataPack（輪值人 19:00 後下載；檔名日期 = DataPack 的 trade_date；官方檔名直接放即可，有多個時取 `generated_at` 最新） |
 | `state/portfolio_YYYY-MM-DD.json` | 結算後的帳務狀態（`contracts.md` ③；檔名日期 = 結算日） |
 | `state/scores_YYYY-MM-DD.json` | 103 檔分數、子產業排名與入選（檔名日期 = T-1） |
 | `state/strategy_YYYY-MM-DD.json` | 持股紀錄：進場日、買進價、持股類別、最高收盤、停損價、本週主力子產業、降碼週數 |
@@ -424,7 +430,7 @@ cd <專案路徑>\Trading_Agent
 
 | 設定 | 意思 |
 | --- | --- |
-| `mode` | `single`（一次呼叫）／`off`（不用 LLM，直接交評分引擎版；緊急停用用這個；**10/21 合併時為 off，付費金鑰實測後改 single**）／`tools`（工具版，尚未實作，暫同 single） |
+| `mode` | **`single`（一次呼叫，開賽版）**／`off`（不用 LLM，直接交評分引擎版；緊急停用用這個）／`tools`（工具版，尚未實作，暫同 single） |
 | `shadow` | 影子模式 `off`／`tools`（工具版完成後才有作用） |
 | `veto_max` | 每天最多否決幾檔當日新買進（預設 3；只刪不加，名額依配置規則遞補） |
 | `rewrite` | LLM 改寫的範圍：`market_view`（市場判斷）、`industry`（子產業推論）、`trade`（當天買賣減碼的個股）；續抱維持程式敘述 |
@@ -432,6 +438,7 @@ cd <專案路徑>\Trading_Agent
 - 選股、權重、股數、posture、現金區間都由程式決定；LLM 只改寫文字，數字只能照抄事實或程式推論（自創的數字會被擋下、維持程式版本）。
 - 提示詞在 `prompts/dplan_narrative.md`；回覆依「模型＋提示詞全文」快取在 `data/llm_cache/`，每次的 prompt 與回覆存 `logs/llm/`。
 - LLM 呼叫失敗、逾時（`config.LLM_TIMEOUT_SEC`）或回覆無法解析 → 自動改交評分引擎版，不影響交件。
+- `counter_evidence`（與研判相反的訊號）由程式從分數與事實填入（技術分或籌碼為負、收盤低於 MA20、C／D 層、市場 risk_off 卻淨買進）；LLM 改寫時可以保留或改寫，數字一樣要對得上事實。
 
 ### 切換模型與 LLM 供應商
 
@@ -444,7 +451,7 @@ cd <專案路徑>\Trading_Agent
 ## 8. 測試
 
 ```powershell
-pytest                          # 全部（10/23 `a/structure-v22`：446 passed、6 skipped）
+pytest                          # 全部（10/27 `v3.2.1`：455 passed、6 skipped）
 pytest tests/test_m1.py -v      # 只跑 M1 驗證器整合檢查
 ```
 
@@ -529,7 +536,7 @@ python -m pip freeze | Out-File -Encoding utf8 requirements.txt
 
 ## 11. 上線前必須替換的暫時設定
 
-開發期間為了讓程式先跑起來而放的暫時值。**打 `v3.2` 標籤前（10/25 18:00）全部要處理完**，並執行：
+開發期間為了讓程式先跑起來而放的暫時值。`v3.2` 已上線；下表標「待」的項目在比賽期間依序處理（走 PR，避開 18:30–09:00），處理後執行：
 
 ```powershell
 $env:RELEASE_CHECK = "1"; pytest tests/test_release_ready.py -v; Remove-Item Env:RELEASE_CHECK
@@ -539,12 +546,12 @@ $env:RELEASE_CHECK = "1"; pytest tests/test_release_ready.py -v; Remove-Item Env
 | --- | --- | --- | --- | --- |
 | 舊版相容常數 | `config.MIN_N, MAX_N, CAP` | 給 step2／step3 用 | A6 完成、舊流程移除後刪除 | A |
 | MVP 舊流程 | `step1_fetch.py`、`step2_agent.py`、`step3_validate.py` | 舊的 CSV 流程 | A6 完成後刪除 | A、B |
-| 策略暫定值 | `params/*`（註明「暫定 T?」） | 工程暫定值 | 策略組回覆問卷 T 組後只改參數 | A |
-| 新聞模式 | `params/strategy.yaml` 的 `news.mode` | `off` | 10/23 依 B13 實跑結果決定開賽狀態 | A |
+| 策略暫定值 | `params/*`（註明「暫定 W?」、A 暫定的 `tiers.D`、`tiers.chips_min`） | 工程暫定值 | 待策略組確認後只改參數 | A |
+| 新聞模式 | `params/strategy.yaml` 的 `news.mode` | `shadow`（只記錄、不計分） | 待 `b/news-key` 合併並觀察約一週後評估改 `on`（策略改版 `v3.3`） | A |
 | 保底版現金宣告 | `config.DEFAULT_CASH_RANGE` | `(0.02, 0.15)`，只剩保底版用；評分引擎版用試算值 ±1% | 視需要 | A |
 | 事實層候選股 | `observations.default_candidates` | 標的池前 40 檔（只剩保底版用） | A5' | A |
 | ETF 主題與因子 | B15、A6 prompt | AI 供應鏈子產業動能輪動（說明文件方向待問卷 S2） | 策略組回覆 S2 後 | B、A |
-| LLM 金鑰與模型版本 | `.env` 的 `GEMINI_API_KEY`、`LLM_MODEL`、`llm.py` | `gemini-3.6-flash`（免費金鑰，10/21 已 429） | 官方 Google Cloud 額度領不到（課程過期）→ 正式電腦改用付費金鑰並設預算上限（10/21 Kirito 決定）；開賽前固定版本名稱 | A |
+| LLM 金鑰與模型版本 | `.env` 的 `GEMINI_API_KEY`、`LLM_MODEL`、`llm.py` | `gemini-3.6-flash`（付費金鑰，10/25 起） | 已處理；換模型要通知 B（新聞快取會重算） | A |
 | Active Share 權重口徑 | `config.ACTIVE_SHARE_RENORMALIZE` | `False`（占淨值權重，較嚴） | 官方回覆後 | B |
 | 帳務核對容差 | `config.RECONCILE_CASH_TOL` | 1,000 元 | 官方回覆費用是否取整後收緊 | B |
 | 股數公式算法 | `derive_orders.target_shares` | 照官方字面公式（浮點數） | 官方回覆後 | B |
