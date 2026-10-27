@@ -53,6 +53,7 @@ class Allocation:
     slot_rank: dict[str, int] = field(default_factory=dict)      # 代號 → 子產業內第幾名（1–4）
     best: list[str] = field(default_factory=list)                # 本週全池最佳
     adjust: dict[str, int] = field(default_factory=dict)         # 每週調整：續抱股的新股數
+    slot_sub: dict[str, str] = field(default_factory=dict)       # 代號 → 占用的是哪個主力子產業的名額
 
 
 # ----------------------------------------------------------------------
@@ -340,7 +341,9 @@ def allocate(scores: dict, state: dict, prev_close: dict[str, float], P=None, *,
         n_now += 1
     TD = (P.strategy.get("tiers") or {}).get("D") or {}
     if n_now < H["total_min"] and TD.get("enabled"):
+        cmin = (P.strategy.get("tiers") or {}).get("chips_min")
         pool = sorted((c for c, x in st.items() if c not in used and not x.get("tier") and not x.get("eligibility_fails")
+                       and (cmin is None or (x.get("chips") or {}).get("score") is None or x["chips"]["score"] >= cmin)
                        and ((x.get("raw") or {}).get("chg_1d") is not None)
                        and x["raw"]["chg_1d"] <= TD["chg_1d_max"]), key=lambda c: (-_ai(st, c), c))
         for c in pool[:H["total_min"] - n_now]:
@@ -543,10 +546,15 @@ def allocate(scores: dict, state: dict, prev_close: dict[str, float], P=None, *,
     for v in inds:
         v["budget"] = round(sum(weights.get(c, 0) for c, (s_, _) in slot_of.items() if s_ == v["sub_industry"]), 6)
         v["codes"] = [c for c, (s_, _) in slot_of.items() if s_ == v["sub_industry"] and c in shares]
+        v["own_codes"] = [c for c in final if st.get(c, {}).get("sub_industry") == v["sub_industry"]]
+        v["own_weight"] = round(sum(weights[c] for c in v["own_codes"]), 6)
+        v["fill_codes"] = [c for c, (s_, _) in slot_of.items() if s_ == v["sub_industry"] and c in final
+                           and st.get(c, {}).get("sub_industry") != v["sub_industry"]]
     proj_cash = (cash_after_sell + s_amt - b_amt) / nav
     return Allocation(shares=final, weights=weights, target_weight=tw,
                       roles={c: roles.get(c, "main") for c in final}, industries=inds,
                       cash_target=round(c_t, 6), projected_cash=round(proj_cash, 6), steps=steps, notes=notes,
                       dropped=dropped, tiers={c: tiers.get(c) or st.get(c, {}).get("tier") for c in final},
                       slot_rank={c: k + 1 for c, (_, k) in slot_of.items() if c in final},
+                      slot_sub={c: s_ for c, (s_, _) in slot_of.items() if c in final},
                       best=[c for c in best if c in final], adjust=adjust)

@@ -685,13 +685,22 @@ def chips_buy_fails(ch: dict | None, chs: dict, market_name: str, P: Params) -> 
     return fails
 
 
+def chips_floor_ok(st: dict, P: Params) -> bool:
+    """買進的籌碼下限（tiers.chips_min，v3.2.1）：籌碼分數 < 下限 → 不買（與出場門檻一致）；N/A 不擋。"""
+    m = (P.strategy.get("tiers") or {}).get("chips_min")
+    sc = (st.get("chips") or {}).get("score")
+    return m is None or sc is None or sc >= m
+
+
 def assign_tier(st: dict, r: dict, P: Params) -> str | None:
     """三層遞補（B3）：A = 基本資格＋A 層門檻＋籌碼條件；B、C 見 strategy.yaml tiers。"""
     if st["eligibility_fails"]:
         return None
+    T = P.strategy.get("tiers") or {}
+    if not chips_floor_ok(st, P):
+        return None
     if not st["trend_entry_fails"] and not st["chips_buy_fails"]:
         return "A"
-    T = P.strategy.get("tiers") or {}
     ai, chg = st.get("ai_momentum"), r["chg_1d"]
     B = T.get("B")
     if B and ai is not None and chg is not None:

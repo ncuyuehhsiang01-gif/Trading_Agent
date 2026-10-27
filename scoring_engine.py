@@ -81,6 +81,16 @@ def add_industry_facts(facts, scores: dict, d: date) -> list[str]:
     return notes
 
 
+def _ind_alloc_text(v: dict) -> str:
+    """主力子產業的配置說明（v3.2.1）：本子產業自己的持股與權重，以及由其他子產業遞補的名額。"""
+    own, fill = v.get("own_codes") or [], v.get("fill_codes") or []
+    txt = (f"本子產業持股 {len(own)} 檔（{'、'.join(own)}），合計權重 {_pct(v.get('own_weight') or 0)}" if own
+           else "本子產業持股 0 檔（A、B 層沒有可買的股票）")
+    if fill:
+        txt += f"；{len(fill)} 個名額由其他子產業 C 層遞補（{'、'.join(fill)}）"
+    return txt
+
+
 def _cap(refs: list[str], n: int = 10) -> list[str]:
     return list(dict.fromkeys(r for r in refs if r))[:n]
 
@@ -105,7 +115,37 @@ def _market_view(regime: dict, decisions: list[dict], state: dict, prev_close: d
                       f"委託淨{'買' if nf >= 0 else '賣'} {abs(nf):,.0f} 元、委託後現金 {_pct(cash)}、持股 {p['n_holdings']} 檔"),
             "regime": label, "stance": stance,
             "posture": {"net_exposure_intent": intent, "target_cash_pct_range": [lo, hi]},
-            "counter_evidence": None}
+            "counter_evidence": _market_ce(label, regime.get("score"), intent, cash_t)}
+
+
+def _market_ce(label: str, score, intent: str, cash_t: float) -> str | None:
+    """與研判相反的市場訊號（v3.2.1）：市場狀態與本日淨買賣方向相反時寫出。"""
+    if label == "risk_off" and intent == "increase":
+        return (f"市場狀態為 risk_off（風險表市場項加權 {score}），但本隊規則的目標現金只依 TAIEX 5 日報酬調整"
+                f"（今日 {_pct(cash_t)}），仍淨買進；下跌風險由個股停損、籌碼與 MA20 出場控管")
+    if label == "risk_on" and intent == "reduce":
+        return f"市場狀態為 risk_on（風險表市場項加權 {score}），但今日因出場與週調整淨賣出"
+    return None
+
+
+def stock_ce(s: dict | None, tier: str | None, P) -> str | None:
+    """個股的反向訊號（v3.2.1）：技術分或籌碼為負、收盤低於 MA20、籌碼接近出場門檻、放寬層級。"""
+    if not s:
+        return None
+    out = []
+    t = (s.get("tech") or {}).get("score")
+    ch = (s.get("chips") or {}).get("score")
+    gap = (s.get("raw") or {}).get("ma20_gap")
+    if t is not None and t < 0:
+        out.append(f"技術面分數 {t} 為負")
+    if ch is not None and ch < 0:
+        ex = P.strategy["exits"]["chips_exit_max"]
+        out.append(f"籌碼分數 {ch} 為負" + (f"，距出場門檻 {ex:g} 不到 10 分" if ch - ex < 10 else ""))
+    if gap is not None and gap < 0:
+        out.append(f"收盤低於 MA20（距離 {gap:.2%}）；連續 {P.strategy['exits']['ma20_break_days']} 日跌破 MA20 會出場")
+    if tier in ("C", "D"):
+        out.append(f"{'C 層' if tier == 'C' else '最後補足層'}只要求 AIMomentumScore 與當日漲幅，未通過 A、B 層的技術條件")
+    return "；".join(out)[:500] or None
 
 
 def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None = None,
@@ -240,8 +280,11 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
             "inf_id": iid, "premise_refs": _cap([facts.group_obs.get(v["sub_industry"])] + market_refs),
             "logic": (f"產業動能分數（RS20 百分位 {p.get('rs20')}、RS5 百分位 {p.get('rs5')}、籌碼 {p.get('chips')}、"
                       f"技術面健康度 {p.get('tech_health')}）加權為 {it.get('score')}，在 14 個子產業排第 {it.get('rank')} 名；"
-                      f"入選方式：{v['level']}；子產業預算 {_pct(v.get('budget') or 0)}"),
-            "conclusion": f"{v['sub_industry']} 列為主力子產業", "counter_evidence": None})
+                      f"入選方式：{v['level']}；" + _ind_alloc_text(v)),
+            "conclusion": f"{v['sub_industry']} 列為主力子產業",
+            "counter_evidence": (("本子產業沒有可買的股票（A、B 層 0 檔），"
+                                  + ("名額由其他子產業的股票遞補" if v.get("fill_codes") else "名額空出、預算改分給其他持股"))
+                                 if not v.get("own_codes") else None)})
 
     def stock_logic(c: str) -> str:
         s = st.get(c)
@@ -267,7 +310,7 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
         decisions.append({"decision_id": f"D_trim_{c}", "ticker": c, "action": "TRIM", "target_weight": tw,
                           "inference_refs": [iid]})
     roles_txt = {"main": "主力子產業持股", "best": "全池最佳", "main+best": "主力子產業持股兼全池最佳",
-                 "fill": "C 層遞補（全池）"}
+                 "fill": "遞補其他子產業的名額"}
     tier_txt = {"A": "A 層（通過買進門檻與籌碼條件）", "B": "B 層（技術面 ≥ 30 的放寬條件）", "C": "C 層（全池遞補）",
                 "D": "最後補足層（A／B／C 層不足 20 檔時，暫定）"}
 
@@ -278,7 +321,10 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
         if a.tiers.get(c):
             parts.append(tier_txt.get(a.tiers[c], a.tiers[c]))
         if rk:
-            parts.append(f"子產業名額第 {rk} 名（排名權重 {_pct(P.strategy['weights']['rank_weights'][rk - 1])} × 可投資預算）")
+            ss = a.slot_sub.get(c)
+            own = (st.get(c) or {}).get("sub_industry")
+            where = f"{ss} 的" if ss and ss != own else "所屬子產業的"
+            parts.append(f"占用{where}第 {rk} 個名額（排名權重 {_pct(P.strategy['weights']['rank_weights'][rk - 1])} × 可投資預算）")
         if "best" in role:
             parts.append(f"全池最佳加權 {_pct(P.strategy['weights']['best_weight'])}（合併上限 {_pct(P.strategy['weights']['combined_cap'])}）")
         return "；".join(parts)
@@ -289,7 +335,8 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
         inferences.append({"inf_id": iid, "premise_refs": stock_refs(c),
                            "logic": (f"{stock_logic(c)}；{role_line(c)}；"
                                      f"目標權重 {_pct(a.weights[c])}，不超過個股上限 {_pct(al.stock_cap(c, s, P))}")[:1000],
-                           "conclusion": f"新建 {c} 至 {_pct(a.weights[c])}", "counter_evidence": None})
+                           "conclusion": f"新建 {c} 至 {_pct(a.weights[c])}",
+                           "counter_evidence": stock_ce(s, a.tiers.get(c), P)})
         refs = [iid] + ([ind_inf[s["sub_industry"]]] if s["sub_industry"] in ind_inf else [])
         decisions.append({"decision_id": f"D_buy_{c}", "ticker": c, "action": "BUY",
                           "target_weight": a.target_weight[c], "inference_refs": refs,
