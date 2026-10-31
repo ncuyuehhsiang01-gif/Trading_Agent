@@ -3,7 +3,7 @@
 # 與問卷 v2.1、v3 的回答（U2–U18、V1–V4 定案；U1 未回覆依公式）。標「暫定 W?」者待問卷 v3 W 組回覆，
 # 回覆後只改這個檔。改這個檔就會改變選股，開賽後修改屬「改版」（避開每天 18:30 到隔天 09:00）。
 # 比例一律寫小數（0.15 = 15%）。B14 strategy_check 讀 weights、cash 的 key：名稱不可改（I20）。
-version: "2026-10-23"
+version: "2026-10-31"            # v3.2.3：策略組 10/28、10/31 的決定（見 CHANGELOG.md）
 
 industry:                       # B2 每週產業動能（IndustryMomentumScore，0–100）
   weights:                      # U1（策略組 10/23）：依表格權重
@@ -82,7 +82,7 @@ chips_buy:                      # B4.2 籌碼面買進條件 4 項（只用在 A
   consensus_min: 50             # 三大法人 5 日一致性分數 ≥ 50
 
 tiers:                          # B3 三層遞補（10/22；U2、U13、U14、W6）
-  chips_min: -10                # 任何層級（含 D）買進：籌碼分數 ≥ −10（v3.2.2，A 暫定、待策略組確認）；出場仍是 < −20，
+  chips_min: -10                # 任何層級（含 D）買進：籌碼分數 ≥ −10（v3.2.2；策略組 10/28 確認 ②(a)）；出場仍是 < −20，
                                 #   中間留 10 分緩衝，避免「今天買、明天籌碼出場」（10/28 的 3036 以 −20.0 買進）；籌碼 N/A 不擋
   B:                            # A 層不足 4 檔時，同子產業內依 AIMomentumScore 遞補
     tech_min: 30
@@ -95,7 +95,7 @@ tiers:                          # B3 三層遞補（10/22；U2、U13、U14、W6�
     ai_min: 50
     chg_1d_max: 0.07
   D:                            # 最後補足（A 暫定，待策略組確認）：A／B／C 層合計仍湊不滿 total_min 時才用；
-    enabled: true               # 只補到 20 檔、不占名額，權重 = 最低名額權重；通過基本資格、當日漲幅 ≤ 7%，依 AIMomentumScore
+    enabled: true               # 只補到 total_min 檔、不占名額，權重 = 最低名額權重；通過基本資格、當日漲幅 ≤ 7%，依 AIMomentumScore
     chg_1d_max: 0.07            # 關掉（false）時改走保底版
 
 holdings:                       # B5 檔數（A9）
@@ -103,7 +103,8 @@ holdings:                       # B5 檔數（A9）
   min_own_per_industry: 1       # 每個主力子產業至少保留 1 檔自己的股票（A、B 層沒有時用本子產業 C 層）；本子產業完全沒有可用股票才由其他子產業遞補（策略組 10/27）
   best_n: 2                     # 全池最佳 2 檔（需 A 或 B 層，與主力重疊時加權、不另補，U3）
   target: 26
-  total_min: 20                 # 官方下限
+  total_min: 22                 # 本隊下限（官方 20）：補到 22 檔，留 2 檔緩衝給當日缺均價被排除的買單（v3.2.3，Q-1102-02 A 建議；
+                                #   策略組 10/31 未回覆）。真的湊不滿時仍以官方 20 檔為下限（config.MIN_HOLDINGS）
   total_max: 30                 # 官方上限；超過先刪降碼子產業中 AIMomentumScore 最低者（T12）
 
 weights:                        # B6 權重（A9；以下比例占「可投資預算」= 1 − 目標現金，U5）
@@ -112,9 +113,12 @@ weights:                        # B6 權重（A9；以下比例占「可投資�
   combined_cap: 0.10            # 主力＋全池最佳合併上限（U4）
   leftover_top_n: 5             # 剩餘預算平均分給 AIMomentumScore 前 5 檔（單檔 ≤ stock_cap）
   adjust_min: 0.005             # 續抱股權重變動 ≥ 0.5 個百分點才下單（U15，每週調整日）
-  fill_mode: rank               # 新買進預算不足時：scale = 等比例縮小；rank = 依 AIMomentumScore 由高到低給足權重、放不下的跳過（仍保證 ≥ 20 檔；v3.2.2，A 暫定）
+  fill_mode: rank               # 新買進預算不足時：scale = 等比例縮小；rank = 依 AIMomentumScore 由高到低給足權重、放不下的跳過（仍保證 ≥ total_min 檔；v3.2.2；策略組 10/28 確認 ①(a)）
   fill_rank_below: 0.80         # rank 模式只在「可用預算 ÷ 想買金額 < 80%」時啟用；差一點（例如第一天差 1–2% 手續費與緩衝）仍等比例縮小
   fill_min_position: 0.02       # rank 模式：給足後剩下的預算 ≥ 2% 淨值 → 給下一順位；不到 2% 留為現金（不買零頭）
+  min_new_position: 0.02        # 所有處理（子產業上限、預算）之後，新買進 < 2% 就不買、留為現金（v3.2.3，Q-1029-02；不足 total_min 檔時仍買）
+  overweight_trim_days: 3       # 漲價超過個股上限：連續 3 個交易日才減回（策略組 10/28 ③(c)；官方寬限 5 日，第 6 日仍超過即警告）
+  keep_better_than_fill: true   # 每週換股：補足層（C、D）新股分數低於「第 5 名以後」要賣的持股時，改為續抱（v3.2.3，Q-1102-01 A 建議；策略組 10/31 未回覆）
   stock_cap: 0.10               # 個股上限（占淨值）
   stock_cap_overrides: {"2330": 0.10}   # 2330 與其他相同（U12）；B14 讀這個 key
   industry_cap: 0.25            # 子產業上限（占淨值）
@@ -137,8 +141,15 @@ exits:                          # B8 停損與出場（A10）
   fixed_stop_pct: 0.08
   trail_k: 2.0                  # 移動停損 = 進場後最高收盤 − 2.0 × ATR14；不收緊、不放寬（S5）
   chips_exit_max: -20           # 籌碼總分 < −20 → 出場（每日，U7）
+  chips_exit_days: 2            # 連續 2 個交易日 < −20 才出場（第 3 個交易日賣出）；第 2 日回到 ≥ −20 就重算（策略組 10/31）
   ma20_break_days: 2            # 連續 2 個交易日收盤 < MA20 → 出場（W3）
   ma20_break_tiers: [A, B]      # 只對買進時為 A、B 層的持股適用（策略組 10/27 選 b）；C、D 層與層級不明的不適用
+  ai_exit: null                 # C、D 層持股 AIMomentumScore 連續 N 日 < 50 → 出場（策略組 10/31 列在冷卻期的出場原因，是否新增待確認 Q-A）。
+                                #   10/30 重播：C 層持股 16 檔中 11 檔（含 2330）當天 AI < 50，啟用後 2 個交易日內可能大量賣出 → 先停用；
+                                #   啟用寫法：{tiers: [C, D], min: 50, days: 2}
+  cooldown: {days: 3, reasons: [chips, stop, mops, ai], tiers: [C, D]}   # 冷卻期（策略組 10/31）：因籌碼、停損、MOPS、
+                                #   C／D 層 AI 轉弱出場的股票，出場後 3 個交易日內不得由 C 層（及 D 層，Q-B 待確認、A 建議）買回；
+                                #   每週調整的正常換股、A／B 層重新符合資格、已持有的股票不受限
   max_hold_days: null           # W4（策略組 10/23）不採用持有 20 日出場；填數字（例如 20）才啟用：持有滿 N 個交易日，仍是主力前 4 名或全池最佳 → 重新計時，否則出場
 
 news:                           # B10（B13 讀 heat_weights、item_weights）

@@ -5,11 +5,13 @@
    加碼後加權平均）、進場後最高收盤、停損、連續收在 MA20 之下的天數、持有計時起點；除權息日依 ref_price ÷ prev_close 調整（B12）。
 2. 停損：T-1 收盤 ≤ max(初始停損, 移動停損) → SELL_ALL；初始停損 = max(買進價 × (1 − 8%), 買進價 − 2.5 × ATR14)（W2）；
    移動停損 = max(昨日移動停損, 最高收盤 − 2.0 × ATR14)。
-3. 籌碼分數 < −20 → SELL_ALL（U10）。
+3. 籌碼分數連續 `exits.chips_exit_days`（2）個交易日 < −20 → SELL_ALL，即第 3 個交易日賣出（U10；策略組 10/31）。
 4. 連續 2 日收盤跌破 MA20 → SELL_ALL（W3；只適用買進時為 A、B 層的持股，`exits.ma20_break_tiers`，策略組 10/27）。
+4b. C、D 層持股 AIMomentumScore 連續 2 日 < 50 → SELL_ALL（`exits.ai_exit`，策略組 10/31）。
 5. 持有滿 N 個交易日（`exits.max_hold_days`；W4 策略組不採用 → null 不檢查）：仍是主力子產業前 4 名或全池最佳 → 重新計時；否則 SELL_ALL。
 6. MOPS 重大負面 → SELL_ALL。
-7. 個股漲價超過上限（10%）→ 隔日 TRIM 回上限（C9）。
+7. 個股漲價超過上限（10%）且已連續 `weights.overweight_trim_days`（3）個交易日 → TRIM 回上限（C9；策略組 10/28 ③(c)）。
+出場原因記在 ExitPlan.kinds（stop／chips／mops／ai／ma20／hold／c5／demote／best／map），冷卻期用（策略組 10/31）。
 
 每週最後一個交易日的晚上（結果用於下一個交易日，C8）：
 8. 依產業動能重排子產業：前 6 名正常；第 7–10 名 → 該子產業持股 × 0.5；跌出前 10 名或連續 2 週跌出前 6 名 → 0（U9、U17）；
@@ -169,6 +171,7 @@ class ExitPlan:
     demoted: dict[str, float] = field(default_factory=dict)     # 子產業 → 權重倍數（0.5 或 0）
     weekly: bool = False
     notes: list[str] = field(default_factory=list)
+    kinds: dict[str, str] = field(default_factory=dict)        # 代號 → 出場原因類別（冷卻期用）
 
 
 def is_week_end(d: date) -> bool:
@@ -207,25 +210,44 @@ def daily_exits(positions: dict, scores: dict, state: dict, prev_close: dict[str
     plan = ExitPlan()
     holdings = {str(c): int(s) for c, s in (state.get("holdings") or {}).items() if int(s) > 0}
     mops = mops or scores.get("mops_negative") or {}
+    AE = X.get("ai_exit") or None
+    cdays = int(X.get("chips_exit_days") or 1)
+    ow_need = int(W.get("overweight_trim_days") or 1)
     for c in sorted(holdings):
         o = positions.get(c) or {}
         close = prev_close.get(c)
         stop = o.get("stop")
+        s_ = st.get(c) or {}
+        chs = (s_.get("chips") or {}).get("score")
+        o["chips_low_days"] = (o.get("chips_low_days") or 0) + 1 if (chs is not None and chs < X["chips_exit_max"]) else 0
+        ai = s_.get("ai_momentum")
+        if AE and o.get("tier") in AE.get("tiers", ()):
+            o["ai_low_days"] = (o.get("ai_low_days") or 0) + 1 if (ai is not None and ai < AE["min"]) else 0
         if c in mops:
-            plan.sells[c] = f"MOPS 重大負面：{mops[c]}"
+            plan.sells[c], plan.kinds[c] = f"MOPS 重大負面：{mops[c]}", "mops"
             continue
         if stop is not None and close is not None and close <= stop:
             plan.sells[c] = (f"停損：T-1 收盤 {close:g} ≤ 停損價 {stop:.2f}（初始 {o.get('init_stop') or 0:.2f}、"
                              f"移動 {o.get('trail_stop') or 0:.2f}）")
+            plan.kinds[c] = "stop"
             continue
-        chs = ((st.get(c) or {}).get("chips") or {}).get("score")
-        if chs is not None and chs < X["chips_exit_max"]:
-            plan.sells[c] = f"籌碼轉弱：籌碼分數 {chs:g} < {X['chips_exit_max']:g}（U10）"
+        if o["chips_low_days"] >= cdays:
+            plan.sells[c] = (f"籌碼轉弱：籌碼分數連續 {o['chips_low_days']} 個交易日 < {X['chips_exit_max']:g}"
+                             f"（今日 {chs:g}；U10、策略組 10/31）")
+            plan.kinds[c] = "chips"
             continue
+        if o["chips_low_days"]:
+            plan.notes.append(f"{c} 籌碼分數 {chs:g} < {X['chips_exit_max']:g}（第 {o['chips_low_days']} 日），"
+                              f"連續 {cdays} 日才出場")
         nb = o.get("below_ma20_days") or 0
         mt = X.get("ma20_break_tiers")
         if nb >= X["ma20_break_days"] and (mt is None or o.get("tier") in mt):
-            plan.sells[c] = f"連續 {nb} 日收盤跌破 MA20（W3；{o.get('tier')} 層持股）"
+            plan.sells[c], plan.kinds[c] = f"連續 {nb} 日收盤跌破 MA20（W3；{o.get('tier')} 層持股）", "ma20"
+            continue
+        if AE and o.get("tier") in AE.get("tiers", ()) and (o.get("ai_low_days") or 0) >= AE["days"]:
+            plan.sells[c] = (f"{o.get('tier')} 層持股 AIMomentumScore 連續 {o['ai_low_days']} 個交易日 < {AE['min']:g}"
+                             f"（今日 {ai}；策略組 10/31）")
+            plan.kinds[c] = "ai"
             continue
         if d is not None and X.get("max_hold_days") and o.get("hold_start"):
             try:
@@ -238,11 +260,18 @@ def daily_exits(positions: dict, scores: dict, state: dict, prev_close: dict[str
                     plan.notes.append(f"{c} 持有滿 {X['max_hold_days']} 個交易日，仍為主力子產業前 4 名或全池最佳 → 重新計時（W4）")
                 else:
                     plan.sells[c] = (f"持有滿 {X['max_hold_days']} 個交易日，已不是主力子產業前 4 名或全池最佳 → 出場（W4 暫定）")
+                    plan.kinds[c] = "hold"
                     continue
         cap = float(W["stock_cap_overrides"].get(c, W["stock_cap"]))
         w = holdings[c] * (close or 0) / nav
         if w > cap:
-            plan.trims[c] = (round(cap - config.FALLBACK_TRIM_BUFFER, 6), f"漲價超過本隊上限 {cap:.0%}（{w:.2%}），隔日減回（C9）")
+            od = int((state.get("overweight_days") or {}).get(c, 0) or 0)
+            if od >= ow_need or cap < config.weight_cap(c) - 1e-12:
+                plan.trims[c] = (round(cap - config.FALLBACK_TRIM_BUFFER, 6),
+                                 f"漲價超過本隊上限 {cap:.0%}（{w:.2%}），已連續 {od} 個交易日，減回（C9；策略組 ③(c)）")
+            else:
+                plan.notes.append(f"{c} 權重 {w:.2%} 超過本隊上限 {cap:.0%}，已連續 {od} 個交易日；"
+                                  f"連續 {ow_need} 日才減回（策略組 ③(c)；官方寬限 5 個交易日）")
     plan.keep = {c for c in holdings if c not in plan.sells}
     return plan
 
@@ -268,6 +297,7 @@ def weekly_adjust(plan: ExitPlan, positions: dict, scores: dict, state: dict, we
         sub = (industry_map.get(c) or {}).get("sub_industry")
         if not sub:
             plan.sells.setdefault(c, "不在 AI 供應鏈 103 檔（industry_map.csv），每週調整日出清（B1）")
+            plan.kinds.setdefault(c, "map")
             continue
         held_subs.setdefault(sub, []).append(c)
     for sub, cs in held_subs.items():
@@ -294,7 +324,7 @@ def weekly_adjust(plan: ExitPlan, positions: dict, scores: dict, state: dict, we
             plan.demoted[sub] = factor
             for c in live:
                 if factor == 0.0:
-                    plan.sells[c] = f"子產業 {sub} 降為 0（每週調整）"
+                    plan.sells[c], plan.kinds[c] = f"子產業 {sub} 降為 0（每週調整）", "demote"
                 else:
                     w = holdings[c] * (positions.get(c, {}).get("last_close") or 0) / nav
                     plan.trims[c] = (round(w * factor, 6), f"子產業 {sub} 降碼 50%（每週調整）")
@@ -308,12 +338,14 @@ def weekly_adjust(plan: ExitPlan, positions: dict, scores: dict, state: dict, we
                     continue
                 if c in ranked and ranked.index(c) >= P.strategy["holdings"]["per_industry"]:
                     plan.sells[c] = f"每週調整：{c} 在 {sub} 的 AIMomentumScore 排第 {ranked.index(c) + 1} 名（第 5 名以後換股，C5）"
+                    plan.kinds[c] = "c5"
     # 全池最佳每週重選（U16）：舊的「最佳」持股不再是最佳、也不在主力子產業前 4 名 → 賣出
     if best is not None:
         for c in holdings:
             role = (positions.get(c) or {}).get("role")
             if role == "best" and c not in plan.sells and c not in best and not in_top(c, scores, P, selected):
                 plan.sells[c] = f"每週調整：{c} 不再是全池最佳 {P.strategy['holdings']['best_n']} 檔，也不在主力子產業前 4 名（U16）"
+                plan.kinds[c] = "best"
     plan.keep = {c for c in holdings if c not in plan.sells}
     for c in list(plan.trims):
         if c in plan.sells:
@@ -332,3 +364,79 @@ def record_stops(weekly: dict, plan: ExitPlan, positions: dict) -> dict:
             if c not in ws[sub]:
                 ws[sub].append(c)
     return {**weekly, "week_stops": ws}
+
+
+# ----------------------------------------------------------------------
+# 冷卻期（策略組 10/31）
+# ----------------------------------------------------------------------
+
+def cooldown_codes(log: dict, t: date, P) -> dict[str, dict]:
+    """出場後 `exits.cooldown.days` 個交易日內不得由 C、D 層買回的代號 → 出場紀錄。t = 這份 D-Plan 的交易日。
+    log：{代號: {"date": 賣出的交易日, "type": stop／chips／mops／ai…}}；每週調整的正常換股不列入。"""
+    CD = P.strategy["exits"].get("cooldown") or {}
+    if not CD:
+        return {}
+    out = {}
+    for c, e in (log or {}).items():
+        try:
+            e_d = date.fromisoformat(e["date"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if e.get("type") in CD.get("reasons", ()) and 0 < trade_days_between(e_d, t) <= int(CD["days"]):
+            out[c] = e
+    return out
+
+
+def update_exits_log(log: dict, plan: ExitPlan, t: date, keep_days: int = 10) -> dict:
+    """把這份 D-Plan（交易日 t）的出場記進紀錄，刪掉 keep_days 個交易日以前的。"""
+    out = {}
+    for c, e in (log or {}).items():
+        try:
+            if trade_days_between(date.fromisoformat(e["date"]), t) <= keep_days:
+                out[c] = e
+        except (KeyError, TypeError, ValueError):
+            continue
+    for c in plan.sells:
+        out[c] = {"date": t.isoformat(), "type": plan.kinds.get(c, "other")}
+    return dict(sorted(out.items()))
+
+
+def backfill_exits_log(d: date, holdings_d: set[str] | None = None, n_days: int = 4) -> tuple[dict, list[str]]:
+    """v3.2.3 上線前沒有出場紀錄：從最近幾天的持股紀錄與分數檔推回（停損：收盤 ≤ 停損價；籌碼 < −20；MOPS），
+    只算隔天確實不再持有的股票。d = T-1；holdings_d = d 結算後的持股（d 當晚的持股紀錄可能還沒存）。"""
+    import trade_calendar as tc2
+    log, notes = {}, []
+    days = [d]
+    for _ in range(n_days):
+        days.append(tc2._step(days[-1], -1))
+    for x in reversed(days[1:]):                      # 出場決定在 x 晚上，賣出日 e = x 的下一個交易日（≤ d）
+        e = tc2._step(x, +1)
+        try:
+            sx = json.loads(strategy_path(x).read_text(encoding="utf-8"))
+            if e == d and holdings_d is not None:
+                held_e = set(holdings_d)
+            else:
+                held_e = set((json.loads(strategy_path(e).read_text(encoding="utf-8")).get("positions") or {}))
+        except (OSError, json.JSONDecodeError):
+            continue
+        p = _p(config.STATE_DIR) / f"scores_{x.isoformat()}.json"
+        try:
+            sc = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+        except (OSError, json.JSONDecodeError):
+            sc = {}
+        for c, o in (sx.get("positions") or {}).items():
+            if c in held_e:
+                continue
+            chs = ((((sc.get("stocks") or {}).get(c) or {}).get("chips")) or {}).get("score")
+            if c in (sc.get("mops_negative") or {}):
+                typ = "mops"
+            elif o.get("stop") is not None and o.get("last_close") is not None and o["last_close"] <= o["stop"]:
+                typ = "stop"
+            elif chs is not None and chs < -20:
+                typ = "chips"
+            else:
+                typ = "other"
+            log[c] = {"date": e.isoformat(), "type": typ}
+    if log:
+        notes.append("出場紀錄由持股紀錄推回（v3.2.3 上線）：" + "、".join(f"{c} {v['date']} {v['type']}" for c, v in sorted(log.items())))
+    return log, notes

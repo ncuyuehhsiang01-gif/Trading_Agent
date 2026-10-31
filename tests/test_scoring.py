@@ -448,3 +448,18 @@ def test_chips_floor_blocks_any_tier():
     assert sc.assign_tier({**base, "chips": {"score": -20.0}}, r, P) is None
     assert sc.assign_tier({**base, "chips": {"score": -10.0}}, r, P) == "B"
     assert sc.assign_tier({**base, "chips": {"score": None}}, r, P) == "B"
+
+
+def test_mops_text_ignores_template_and_empty_fields():
+    """v3.2.3（Q-1029-01）：範本選項說明、欄位名稱、內容為「無」的欄位與「無保留意見」都不算；實際填寫的「解任」仍算。"""
+    kw = P.strategy["eligibility"]["mops_negative_keywords"]
+    tpl = {"source": "mops", "published_at": "2026-10-27T17:00:00+08:00", "codes": ["3037"],
+           "title": "欣興：公告本公司董事會通過設置營運長",
+           "summary": "1.人員變動別（請輸入發言人、代理發言人、重要營運主管）:營運長 2.異動情形（請輸入「辭職」、"
+                      "「職務調整」、「新任」或「解任」）:新任 3.其他應敘明事項:無"}
+    indep = {"source": "mops", "published_at": "2026-10-27T17:00:00+08:00", "codes": ["2327"], "title": "國巨：捐贈",
+             "summary": "1.事實發生日:115/10/27 2.表示反對或保留意見之獨立董事姓名及簡歷:無 3.會計師意見:無保留意見"}
+    real = {"source": "mops", "published_at": "2026-10-27T17:00:00+08:00", "codes": ["2303"], "title": "公告董事異動",
+            "summary": "1.異動情形（請輸入「辭職」或「解任」）:解任 2.其他應敘明事項:無"}
+    hit = sc.mops_negative([tpl, indep, real], date(2026, 10, 28), 5, kw, {"3037", "2327", "2303"})
+    assert set(hit) == {"2303"} and "解任" in hit["2303"]

@@ -169,7 +169,11 @@ def stock_ce(s: dict | None, tier: str | None, P) -> str | None:
         ex = P.strategy["exits"]["chips_exit_max"]
         out.append(f"籌碼分數 {ch} 為負" + (f"，距出場門檻 {ex:g} 不到 10 分" if ch - ex < 10 else ""))
     if gap is not None and gap < 0:
-        out.append(f"收盤低於 MA20（距離 {gap:.2%}）；連續 {P.strategy['exits']['ma20_break_days']} 日跌破 MA20 會出場")
+        mt = P.strategy["exits"].get("ma20_break_tiers")
+        txt = f"收盤低於 MA20（距離 {gap:.2%}）"
+        if mt is None or tier in mt:                         # MA20 出場只適用 A、B 層（策略組 10/27；v3.2.3 Q-1029-05）
+            txt += f"；連續 {P.strategy['exits']['ma20_break_days']} 日跌破 MA20 會出場"
+        out.append(txt)
     if tier in ("C", "D"):
         out.append(f"{'C 層' if tier == 'C' else '最後補足層'}只要求 AIMomentumScore 與當日漲幅，未通過 A、B 層的技術條件")
     return "；".join(out)[:500] or None
@@ -237,12 +241,23 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
         industries = [s for s in strat["weekly"]["selected"] if s not in plan.demoted]
     kept_roles = {c: (positions.get(c) or {}).get("role", "main") for c in plan.keep}
     total_max = P.strategy["holdings"]["total_max"]
+    # 冷卻期（策略組 10/31）：籌碼、停損、MOPS、C／D 層 AI 轉弱出場的股票，出場後 3 個交易日內不由 C、D 層買回
+    if "exits_log" in prev:
+        exits_log = dict(prev.get("exits_log") or {})
+    else:
+        exits_log, n_bf = ex.backfill_exits_log(d, set(holdings))
+        notes += n_bf
+    cool = ex.cooldown_codes(exits_log, run.trade_date, P)
+    cool_set = set(cool) - set(holdings)
+    if cool_set:
+        notes.append("冷卻期（出場後 3 個交易日內不由 C、D 層買回；A、B 層重新符合資格仍可買）："
+                     + "、".join(f"{c}（{cool[c]['date']} {cool[c]['type']}）" for c in sorted(cool_set)))
     for _ in range(40):
         try:
             a = al.allocate(scores, state, prev_close, P, keep=plan.keep if holdings else None,
                             exclude=set(plan.sells) | veto, etf_holdings=etf_holdings, industries=industries,
                             kept_roles=kept_roles, trim_to={c: tw for c, (tw, _) in plan.trims.items()},
-                            weekly=weekly_run, best=best_prev, max_total=10 ** 6)
+                            weekly=weekly_run, best=best_prev, max_total=10 ** 6, cooldown=cool_set)
         except al.InsufficientCandidates as e:
             raise _unavailable(f"配置失敗：{e}")
         over = len(a.shares) - total_max
@@ -254,13 +269,45 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
         if not demoted_kept:
             a = al.allocate(scores, state, prev_close, P, keep=plan.keep, exclude=set(plan.sells) | veto,
                             etf_holdings=etf_holdings, industries=industries, kept_roles=kept_roles,
-                            trim_to={c: tw for c, (tw, _) in plan.trims.items()}, weekly=weekly_run, best=best_prev)
+                            trim_to={c: tw for c, (tw, _) in plan.trims.items()}, weekly=weekly_run, best=best_prev,
+                            cooldown=cool_set)
             break
         c = demoted_kept[0]
         plan.sells[c] = f"持股會超過 {total_max} 檔：賣出降碼子產業中分數最低的 {c}（T12）"
+        plan.kinds[c] = "t12"
         plan.trims.pop(c, None)
         plan.keep.discard(c)
         kept_roles.pop(c, None)
+    # 每週換股：補足層（C、D 層）要買的股票分數低於「第 5 名以後」要賣的持股時，改為續抱該持股（v3.2.3，Q-1102-01）
+    if weekly_run and holdings and P.strategy["weights"].get("keep_better_than_fill"):
+        swap_out: set[str] = set()
+        for _ in range(10):
+            c5 = sorted((c for c, k in plan.kinds.items() if k == "c5" and c in plan.sells),
+                        key=lambda c: (-st_ai(scores, c), c))
+            fills = [c for c in a.shares if c not in holdings and a.tiers.get(c) in ("C", "D")]
+            if not c5 or not fills:
+                break
+            k_c, f_c = c5[0], min(fills, key=lambda c: (st_ai(scores, c), c))
+            if st_ai(scores, k_c) <= st_ai(scores, f_c):
+                break
+            plan.sells.pop(k_c)
+            plan.kinds.pop(k_c, None)
+            plan.keep.add(k_c)
+            kept_roles[k_c] = (positions.get(k_c) or {}).get("role", "main")
+            swap_out.add(f_c)
+            b = al.allocate(scores, state, prev_close, P, keep=plan.keep, exclude=set(plan.sells) | veto | swap_out,
+                            etf_holdings=etf_holdings, industries=industries, kept_roles=kept_roles,
+                            trim_to={c: tw for c, (tw, _) in plan.trims.items()}, weekly=weekly_run, best=best_prev,
+                            max_total=10 ** 6, cooldown=cool_set)
+            if len(b.shares) > total_max:
+                plan.sells[k_c], plan.kinds[k_c] = "每週調整：第 5 名以後換股（C5）", "c5"
+                plan.keep.discard(k_c)
+                kept_roles.pop(k_c, None)
+                break
+            a = b
+            notes.append(f"每週調整：{k_c}（AIMomentumScore {st_ai(scores, k_c):.1f}）原本因第 5 名以後換股要賣出，"
+                         f"但補足層要買的 {f_c}（{st_ai(scores, f_c):.1f}）分數較低 → 續抱 {k_c}、不買 {f_c}（v3.2.3）")
+    strat["exits_log"] = ex.update_exits_log(exits_log, plan, run.trade_date)
     if not holdings:
         strat["weekly"] = {"date": d.isoformat(), "selected": [v["sub_industry"] for v in a.industries],
                            "out_weeks": {}, "week_stops": {}, "best": list(a.best)}
@@ -390,7 +437,8 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
         warn = "；".join(f"{c} {w}" for c, w in plan.warnings.items())
         inferences.append({"inf_id": iid, "premise_refs": market_refs,
                            "logic": ("續抱規則：未觸發停損（買進價 × 92% 與買進價 − 2.5 × ATR 取高者，再與移動停損取高者）、"
-                                     "籌碼分數 < −20、連續 2 日跌破 MA20（A、B 層持股）"
+                                     f"籌碼分數連續 {P.strategy['exits'].get('chips_exit_days') or 1} 日 < −20、連續 2 日跌破 MA20（A、B 層持股）"
+                                     + ("、AIMomentumScore 連續 2 日 < 50（C、D 層持股）" if P.strategy["exits"].get("ai_exit") else "")
                                      + ("、持有 20 日到期" if P.strategy["exits"].get("max_hold_days") else "")
                                      + "、MOPS 重大負面與個股上限，"
                                      "且每週調整權重差距未達 0.5 個百分點的持股維持不動，以避免不必要的交易成本（選股設計 B8、B9）"

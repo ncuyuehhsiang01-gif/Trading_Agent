@@ -89,14 +89,15 @@ def _state(h, price=100.0):
 
 
 def test_stop_chips_and_ma20_exits():
-    pos = {"A": {"stop": 101.0, "init_stop": 95.0, "trail_stop": 101.0}, "B": {"stop": 90.0},
+    pos = {"A": {"stop": 101.0, "init_stop": 95.0, "trail_stop": 101.0}, "B": {"stop": 90.0, "chips_low_days": 1},
            "C": {"stop": 90.0, "below_ma20_days": 2, "tier": "B"}, "E": {"stop": 90.0, "below_ma20_days": 1, "tier": "A"}}
     scores = scores_of([st("A", "S1", 60), st("B", "S1", 60, chips=-20.1), st("C", "S2", 60), st("E", "S2", 70)],
                        {"S1": 1, "S2": 2})
     h = {"A": 1000, "B": 1000, "C": 1000, "E": 1000}
     plan = ex.daily_exits(pos, scores, _state(h), {c: 100.0 for c in h}, P, mops={})
     assert plan.sells["A"].startswith("停損")
-    assert plan.sells["B"].startswith("籌碼轉弱")                     # −20.1 < −20（U10）
+    assert plan.sells["B"].startswith("籌碼轉弱")                     # 昨天也 < −20，今天 −20.1 → 連續 2 日（策略組 10/31）
+    assert plan.kinds == {"A": "stop", "B": "chips", "C": "ma20"}
     assert "MA20" in plan.sells["C"]                                   # 連續 2 日（W3）
     assert plan.keep == {"E"} and not plan.warnings
 
@@ -139,7 +140,10 @@ def test_mops_and_overweight_trim():
     assert plan.sells["A"].startswith("MOPS")
     assert plan.trims["2330"][0] == pytest.approx(0.095)                # 15% > 2330 上限 10%（v2.3）
     plan = ex.daily_exits({}, scores, _state({"A": 1_100_000}), {"A": 100.0}, P, mops={})
-    assert plan.trims["A"][0] == pytest.approx(0.095)                   # 11% > 10% → 減回 10% − 0.5%
+    assert "A" not in plan.trims and any("連續 3 日才減回" in n for n in plan.notes)   # 策略組 ③(c)：第 1 日不減
+    stt = {**_state({"A": 1_100_000}), "overweight_days": {"A": 3}}
+    plan = ex.daily_exits({}, scores, stt, {"A": 100.0}, P, mops={})
+    assert plan.trims["A"][0] == pytest.approx(0.095)                   # 連續 3 日 > 10% → 減回 10% − 0.5%
 
 
 def test_is_week_end():
@@ -216,3 +220,41 @@ def test_ma20_exit_only_for_a_b_tiers():
     h = {c: 1000 for c in pos}
     plan = ex.daily_exits(pos, scores, _state(h), {c: 100.0 for c in h}, P, mops={})
     assert "MA20" in plan.sells["A"] and "C" not in plan.sells and "U" not in plan.sells
+
+
+def test_chips_exit_needs_two_days():
+    """策略組 10/31：籌碼分數 < −20 第 1 日不出場；第 2 日仍 < −20 → 出場（第 3 個交易日賣）；回到 ≥ −20 重算。"""
+    scores = scores_of([st("B", "S1", 60, chips=-22.5)], {"S1": 1})
+    pos = {"B": {"stop": 1.0}}
+    plan = ex.daily_exits(pos, scores, _state({"B": 1000}), {"B": 100.0}, P, mops={})
+    assert "B" not in plan.sells and pos["B"]["chips_low_days"] == 1
+    plan = ex.daily_exits(pos, scores, _state({"B": 1000}), {"B": 100.0}, P, mops={})
+    assert plan.kinds["B"] == "chips"
+    pos = {"B": {"stop": 1.0, "chips_low_days": 1}}
+    scores = scores_of([st("B", "S1", 60, chips=22.5)], {"S1": 1})
+    plan = ex.daily_exits(pos, scores, _state({"B": 1000}), {"B": 100.0}, P, mops={})
+    assert "B" not in plan.sells and pos["B"]["chips_low_days"] == 0
+
+
+def test_ai_exit_for_c_d_tiers_when_enabled():
+    """策略組 10/31 列出的「C 層 AIMomentumScore 連續 2 日 < 50 出場」：參數啟用時才檢查，A、B 層不適用。"""
+    import copy
+    P2 = copy.deepcopy(P)
+    P2.strategy["exits"]["ai_exit"] = {"tiers": ["C", "D"], "min": 50, "days": 2}
+    scores = scores_of([st("C1", "S1", 48), st("A1", "S1", 40)], {"S1": 1})
+    pos = {"C1": {"stop": 1.0, "tier": "C", "ai_low_days": 1}, "A1": {"stop": 1.0, "tier": "A", "ai_low_days": 5}}
+    plan = ex.daily_exits(pos, scores, _state({"C1": 1000, "A1": 1000}), {"C1": 100.0, "A1": 100.0}, P2, mops={})
+    assert plan.kinds == {"C1": "ai"}
+
+
+def test_cooldown_window_and_log():
+    """出場後 3 個交易日內在冷卻期；每週換股（c5）不列入。"""
+    log = {"X": {"date": "2026-10-30", "type": "chips"}, "Y": {"date": "2026-10-30", "type": "c5"},
+           "Z": {"date": "2026-10-27", "type": "stop"}}
+    cd = ex.cooldown_codes(log, date(2026, 11, 2), P)
+    assert set(cd) == {"X"}                                   # Z：10/27 → 11/2 已 4 個交易日
+    assert set(ex.cooldown_codes(log, date(2026, 11, 4), P)) == {"X"}
+    assert ex.cooldown_codes(log, date(2026, 11, 5), P) == {}
+    plan = ex.ExitPlan(sells={"Q": "停損"}, kinds={"Q": "stop"})
+    out = ex.update_exits_log(log, plan, date(2026, 11, 2))
+    assert out["Q"] == {"date": "2026-11-02", "type": "stop"} and "Z" in out
