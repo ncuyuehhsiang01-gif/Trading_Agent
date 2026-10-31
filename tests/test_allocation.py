@@ -240,9 +240,15 @@ def test_last_resort_d_level_reaches_20():
         s["stocks"][c]["eligibility_fails"] = []
         s["stocks"][c]["raw"]["chg_1d"] = chg
         pc[c] = 100.0
-    a = alloc(s, pc)
+    import copy
+    P20 = copy.deepcopy(P)
+    P20.strategy["holdings"]["total_min"] = 20
+    a = al.allocate(s, day1_state(), pc, P20, etf_holdings={})
     assert len(a.shares) == 20 and {c for c, t in a.tiers.items() if t == "D"} == {"901", "902"}
     assert any("最後補足層" in x for x in a.steps)
+    a = alloc(s, pc)                                         # v3.2.3：本隊下限 22 檔 → D 層再補 903（只有 3 檔合格 → 21 檔）
+    assert P.strategy["holdings"]["total_min"] == 22
+    assert len(a.shares) == 21 and {c for c, t in a.tiers.items() if t == "D"} == {"901", "902", "903"}
 
 
 
@@ -277,3 +283,34 @@ def test_fill_mode_rank_gives_full_weight_by_score():
     assert new and min(new.values()) >= 0.02                               # 給足權重，不切碎
     assert any("fill_mode = rank" in n or "給足權重" in n for n in a.notes)
     assert len(a.shares) >= 20
+
+
+def test_cooldown_blocks_c_and_d_but_not_a_b():
+    """策略組 10/31：冷卻期中的股票不得由 C、D 層買回；A、B 層重新符合資格仍可買。"""
+    s, pc = universe(n_ind=6, per=3)                          # 18 檔 A 層
+    s["stocks"]["000"]["tier"] = "B"                           # B 層：冷卻期仍可買
+    for k, c in enumerate(("700", "701", "702")):
+        s["stocks"][c] = stock(c, "S7", 99.0 - k, tier="C")
+        pc[c] = 100.0
+    s["stocks"]["900"] = stock("900", "S9", 70.0, tier=None)
+    s["stocks"]["900"]["eligibility_fails"] = []
+    pc["900"] = 100.0
+    a = alloc(s, pc, cooldown={"000", "700", "900"})
+    assert "000" in a.shares                                  # B 層不受限
+    assert "700" not in a.shares and "900" not in a.shares    # C、D 層被擋
+    assert {"701", "702"} <= set(a.shares)
+
+
+def test_min_new_position_drops_fragments():
+    """v3.2.3（Q-1029-02）：所有處理後新買進 < 2% 不買、留為現金；會少於本隊下限時仍買。"""
+    s, pc = universe(n_ind=6, per=6)
+    held = {c: 20_000 for c in s["stocks"] if c.startswith("0") or c.startswith("1") or c.startswith("2")
+            or c.startswith("3")}                               # 24 檔續抱，每檔 2%
+    held = dict(list(held.items())[:24])
+    state = {"as_of": "2026-10-23", "nav": NAV, "cash": NAV * 0.10, "holdings": held}
+    s["stocks"]["999"] = stock("999", "S0", 99.0, tier="A")      # S0 已滿（6 檔 × 2% + ……）
+    pc["999"] = 100.0
+    a = alloc(s, pc, state=state, keep=set(held), industries=["S0", "S1", "S2", "S3", "S4", "S5"])
+    for c in a.shares:
+        if c not in held:
+            assert a.weights[c] >= 0.02 - 1e-9 or any("仍買進" in n for n in a.notes)

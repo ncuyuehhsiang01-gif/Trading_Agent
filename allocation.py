@@ -135,9 +135,11 @@ def vol_buffer(codes_amt: dict[str, float], scores: dict, P) -> float:
     return tot
 
 
-def _pool(st: dict, sub: str | None, tiers: tuple, used: set) -> list[str]:
+def _pool(st: dict, sub: str | None, tiers: tuple, used: set, block: set | None = None) -> list[str]:
+    """block：冷卻期中不得由 C 層買回的代號（A、B 層重新符合資格仍可買，策略組 10/31）。"""
+    block = block or set()
     cs = [c for c, s in st.items() if (sub is None or s["sub_industry"] == sub) and c not in used
-          and s.get("tier") in tiers]
+          and s.get("tier") in tiers and not (s.get("tier") == "C" and c in block)]
     if sub is None:                                         # C 層（全池）：只依 AIMomentumScore
         return sorted(cs, key=lambda c: (-_ai(st, c), c))
     order = {"A": 0, "B": 1, "C": 2}                        # 同子產業：A 層優先，再 B 層
@@ -239,13 +241,14 @@ def allocate(scores: dict, state: dict, prev_close: dict[str, float], P=None, *,
              exclude: set[str] | None = None, etf_holdings: dict | None = None,
              industries: list[str] | None = None, kept_roles: dict[str, str] | None = None,
              max_total: int | None = None, trim_to: dict[str, float] | None = None,
-             weekly: bool = False, best: list[str] | None = None) -> Allocation:
+             weekly: bool = False, best: list[str] | None = None,
+             cooldown: set[str] | None = None) -> Allocation:
     """建倉／補位／每週調整的配置。
 
     keep：續抱的持股（A10 決定；None = 全部續抱）；exclude：今天不買的代號（預設含不續抱的持股，避免同一天賣了又買）；
     industries：本週主力子產業（None = 依分數前 6 名）；kept_roles：續抱持股的角色（main／best／main+best／fill）；
     trim_to：今天減碼的持股 → 目標權重；weekly：每週調整日（續抱股依新排名調整權重、全池最佳重選）；
-    best：上週選出的全池最佳（非每週調整日沿用）。"""
+    best：上週選出的全池最佳（非每週調整日沿用）；cooldown：冷卻期中的代號（不得由 C、D 層買進，策略組 10/31）。"""
     if P is None:
         import scoring
         P = scoring.load_params()
@@ -263,6 +266,9 @@ def allocate(scores: dict, state: dict, prev_close: dict[str, float], P=None, *,
         except Exception:
             etf_holdings = {}
     exclude = (set(holdings) - keep) | set(exclude or ())
+    CDT = set(((P.strategy["exits"].get("cooldown") or {}).get("tiers")) or ("C", "D"))
+    block = set(cooldown or ()) if "C" in CDT else set()
+    block_d = set(cooldown or ()) if "D" in CDT else set()
     cap_total = max_total or H["total_max"]
     notes: list[str] = []
     steps: list[str] = []
@@ -288,7 +294,7 @@ def allocate(scores: dict, state: dict, prev_close: dict[str, float], P=None, *,
         add = cands[:n_new]
         mo = int(H.get("min_own_per_industry") or 0)        # 每個主力子產業至少保留幾檔自己的股票（策略組 10/27）
         if n_new and len(kept_here) + len(add) < mo:
-            own_c = _pool(st, sub, ("C",), used | set(add))[:mo - len(kept_here) - len(add)]
+            own_c = _pool(st, sub, ("C",), used | set(add), block)[:mo - len(kept_here) - len(add)]
             if own_c:
                 steps.append(f"{sub}：A、B 層不足 {mo} 檔，保留本子產業 C 層 {'、'.join(own_c)}（每個主力子產業至少 {mo} 檔自己的股票）")
             add += own_c
@@ -308,7 +314,7 @@ def allocate(scores: dict, state: dict, prev_close: dict[str, float], P=None, *,
 
     # ---- 2. C 層：空名額由全池遞補（沿用名額的排名權重，U14）----
     for sub, k in vacancies:
-        pool = _pool(st, None, ("A", "B", "C"), used)
+        pool = _pool(st, None, ("A", "B", "C"), used, block)
         if not pool:
             break
         c = pool[0]
@@ -336,7 +342,7 @@ def allocate(scores: dict, state: dict, prev_close: dict[str, float], P=None, *,
     # ---- 4. 官方下限 20 檔：C 層補足；仍不足時用最後補足層（D，暫定）----
     n_now = len(keep) + len(new)
     while n_now < H["total_min"]:
-        pool = _pool(st, None, ("A", "B", "C"), used)
+        pool = _pool(st, None, ("A", "B", "C"), used, block)
         if not pool:
             break
         c = pool[0]
@@ -348,7 +354,7 @@ def allocate(scores: dict, state: dict, prev_close: dict[str, float], P=None, *,
     TD = (P.strategy.get("tiers") or {}).get("D") or {}
     if n_now < H["total_min"] and TD.get("enabled"):
         cmin = (P.strategy.get("tiers") or {}).get("chips_min")
-        pool = sorted((c for c, x in st.items() if c not in used and not x.get("tier") and not x.get("eligibility_fails")
+        pool = sorted((c for c, x in st.items() if c not in used and c not in block_d and not x.get("tier") and not x.get("eligibility_fails")
                        and (cmin is None or (x.get("chips") or {}).get("score") is None or x["chips"]["score"] >= cmin)
                        and ((x.get("raw") or {}).get("chg_1d") is not None)
                        and x["raw"]["chg_1d"] <= TD["chg_1d_max"]), key=lambda c: (-_ai(st, c), c))
@@ -523,6 +529,17 @@ def allocate(scores: dict, state: dict, prev_close: dict[str, float], P=None, *,
             buys = {c: x * k for c, x in buys.items()}
             adds = {c: x * k for c, x in adds.items()}
             notes.append(f"新買進與加碼合計 {want / nav:.2%} 超過可用預算 {room / nav:.2%}（已扣手續費與波動緩衝 {buf / nav:.2%}），等比例縮小")
+    mnp = float(W.get("min_new_position") or 0)            # 新買進最小部位（v3.2.3，Q-1029-02）：處理完仍 < 2% 就不買
+    if mnp:
+        for c in sorted(buys, key=lambda x: (buys[x], x)):
+            if buys[c] >= mnp - 1e-9:
+                continue
+            if len(keep) + len(buys) - 1 < H["total_min"]:
+                notes.append(f"{c} 目標權重只有 {buys[c]:.2%}（< {mnp:.0%}），但不買會少於 {H['total_min']} 檔，仍買進")
+                continue
+            notes.append(f"{c} 經子產業上限與預算處理後只剩 {buys[c]:.2%}，低於最小部位 {mnp:.0%}，今日不買（留為現金）")
+            buys.pop(c)
+            new.remove(c)
     kept_w = {c: (target[c] if c in reduces or c in trim_to else cur_w[c]) for c in keep}
     buys, n3 = active_share_adjust(buys, {**kept_w, **{c: cur_w[c] + x for c, x in adds.items()}},
                                    etf_holdings or {}, P, scores)

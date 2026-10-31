@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import re
 import math
 import sys
 from dataclasses import dataclass, field
@@ -256,6 +257,28 @@ def load_news_items(d: date, days: int = 7, ahead: int = 4) -> list[dict]:
     return out
 
 
+_MOPS_TEMPLATE = re.compile(r"[（(][^（()）]*?(?:請輸入|請填|請選|請勾選)[^（()）]*?[)）]")
+_MOPS_FIELD = re.compile(r"(?:(?<=\s)|^)\d{1,2}\s*[.、]")
+_MOPS_EMPTY = {"無", "不適用", "na", "n/a", "否", "-", "—"}
+
+
+def mops_text(it: dict) -> str:
+    """關鍵字比對用的 MOPS 文字（v3.2.3，Q-1029-01）：只看標題與公告「實際填寫的內容」。
+
+    重大訊息的內文是「1.欄位:內容 2.欄位:內容…」。範本的選項說明（例：「異動情形（請輸入「辭職」…或「解任」）」）
+    與欄位名稱（例：「表示反對或保留意見之獨立董事姓名:無」）都不算；內容是「無」「不適用」的欄位略過；
+    「無保留意見」（正面）不算「保留意見」。"""
+    body = _MOPS_TEMPLATE.sub("", str(it.get("summary") or ""))
+    pieces = [x for x in _MOPS_FIELD.split(body) if x.strip()] or [body]
+    vals = []
+    for x in pieces:
+        m = re.search(r"[:：]", x)
+        v = (x[m.end():] if m else x).strip()
+        if v and v.strip(" 。.").lower() not in _MOPS_EMPTY:
+            vals.append(v)
+    return f"{it.get('title', '')} {' '.join(vals)}".replace("無保留意見", "")
+
+
 def mops_negative(news_items: list[dict], d: date, window_days: int, keywords: list[str],
                   codes: set[str]) -> dict[str, str]:
     """MOPS 重大訊息中含負面關鍵字者（有效 window_days 個交易日）→ {代號: 主旨}。暫定：A11 改 LLM 判斷（B6）。"""
@@ -274,7 +297,7 @@ def mops_negative(news_items: list[dict], d: date, window_days: int, keywords: l
             continue
         if not (start <= pd_ <= d):
             continue
-        text = f"{it.get('title', '')} {it.get('summary', '')}"
+        text = mops_text(it)
         hit = next((k for k in keywords if k in text), None)
         if hit is None:
             continue
