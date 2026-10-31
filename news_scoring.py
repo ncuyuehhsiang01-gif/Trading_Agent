@@ -38,7 +38,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import config
-from trade_calendar import TZ, now_taipei
+from trade_calendar import TZ, is_trade_date, now_taipei, prev_trade_date
 
 ROOT = Path(__file__).resolve().parent
 CSV_COLUMNS = ["code", "news_score", "n_items", "n_events", "top_item_ids", "status"]
@@ -391,6 +391,30 @@ def load_days_with_news(d: date, code_today: set[str]) -> dict[str, int]:
     return out
 
 
+def score_key_date(d: date) -> date:
+    """輸出檔名的日期（A-N40）：最近一個 ≤ d 的交易日 = 晚上版的 T-1，與特徵檔同一天。
+    交易日執行時就是 d；休市日（例：10/26 補假、颱風）執行時是前一個交易日，A 讀 {T-1}.csv 才拿得到最新的新聞。"""
+    return d if is_trade_date(d) else prev_trade_date(d)
+
+
+def archive_old(out_dir: Path, key: date, d: date) -> str | None:
+    """休市日執行、要寫到前一個交易日的檔名時，先把該交易日當晚的舊結果移到 history/（保留重播與審查用）。"""
+    old = [out_dir / f"{key}{suf}" for suf in (".csv", "_items.jsonl", ".meta.json")]
+    if key == d or not any(x.exists() for x in old):
+        return None
+    hist = out_dir / "history"
+    hist.mkdir(parents=True, exist_ok=True)
+    tag = "old"
+    try:
+        tag = json.loads(old[2].read_text(encoding="utf-8"))["cutoff"][:16].replace("-", "").replace(":", "").replace("T", "_")
+    except Exception:
+        pass
+    for x in old:
+        if x.exists():
+            x.replace(hist / x.name.replace(str(key), f"{key}_cutoff{tag}", 1))
+    return f"history/{key}_cutoff{tag}.*"
+
+
 # ----------------------------------------------------------------------
 # 流程（⑥）
 # ----------------------------------------------------------------------
@@ -407,7 +431,8 @@ def build(d: date | None = None, llm=None, now: datetime | None = None, params: 
           max_sec: float | None = None) -> dict:
     """計算 d 日新聞分數並存檔（P-A18、⑥）。llm：測試時傳入假的函式（prompt → 文字）。"""
     started = now or now_taipei()
-    d = d or started.date()
+    d = d or started.date()                 # 收集日：決定讀哪些新聞與 cutoff
+    key = score_key_date(d)                 # 輸出檔名日期（A-N40）：休市日執行時 = 前一個交易日
     h, m = (int(x) for x in config.NEWS_SCORE_CUTOFF.split(":"))
     cutoff = min(started, datetime(d.year, d.month, d.day, h, m, tzinfo=TZ))
     prm = params or load_news_params()
@@ -509,18 +534,18 @@ def build(d: date | None = None, llm=None, now: datetime | None = None, params: 
                 failed_events.append(ev)
 
     finished = now_taipei() if now is None else started
-    meta = {"status": "ok", "cutoff": iso(cutoff), "started_at": iso(started), "finished_at": iso(finished),
+    meta = {"status": "ok", "collect_date": d.isoformat(), "cutoff": iso(cutoff), "started_at": iso(started), "finished_at": iso(finished),
             "model_version": mv, "prompt_version": pv,
             "input_tokens": tok["in"] if tok["real"] else in_chars // config.NEWS_CHARS_PER_TOKEN,
             "output_tokens": tok["out"] if tok["real"] else out_chars // config.NEWS_CHARS_PER_TOKEN,
             "tokens_estimated": not tok["real"], "seconds": None, "n_llm_calls": n_calls, "cache_hits": cache_hits, "h2_enabled": prm["h2"],
             "n_articles": len(items), "n_events": len(events), "n_skipped_events": skipped, "n_failed_events": len(failed_events),
             "news_mode": prm.get("mode")}
-    meta_path = out_dir / f"{d}.meta.json"
+    meta_path = out_dir / f"{key}.meta.json"
     if events and failed_events and len(failed_events) == len(events) - skipped:
         meta["status"] = "failed"
         meta["seconds"] = round((finished - started).total_seconds(), 1)
-        old_csv, old_meta = out_dir / f"{d}.csv", None
+        old_csv, old_meta = out_dir / f"{key}.csv", None
         if meta_path.exists():
             try:
                 old_meta = json.loads(meta_path.read_text(encoding="utf-8"))
@@ -528,7 +553,7 @@ def build(d: date | None = None, llm=None, now: datetime | None = None, params: 
                 old_meta = None
         if old_csv.exists() and old_meta and old_meta.get("status") in ("ok", "partial"):
             # 同一天先前已有成功或部分成功的分數（例：換模型測試、額度用完）→ 保留舊結果，失敗紀錄另存
-            fail_path = out_dir / f"{d}.failed.meta.json"
+            fail_path = out_dir / f"{key}.failed.meta.json"
             fail_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
             notes.append(f"{len(events)} 個事件全部評分失敗 → 保留同一天先前的分數（{old_meta.get('status')}），"
                          f"失敗紀錄在 {fail_path.name}")
@@ -579,7 +604,10 @@ def build(d: date | None = None, llm=None, now: datetime | None = None, params: 
         csv_rows.append({"code": u["code"], "news_score": score, "n_items": n_articles, "n_events": len(its),
                          "top_item_ids": ";".join(top), "status": status})
 
-    items_path = out_dir / f"{d}_items.jsonl"
+    moved = archive_old(out_dir, key, d)
+    if key != d:
+        notes.append(f"{d} 不是交易日：分數寫到 {key}（晚上版的 T-1）" + (f"；{key} 當晚的舊結果移到 {moved}" if moved else ""))
+    items_path = out_dir / f"{key}_items.jsonl"
     with open(items_path, "w", encoding="utf-8", newline="\n") as f:
         for it in sorted(rows_items, key=lambda x: (x["code"], x["published_at"] or "", x["item_id"])):
             f.write(json.dumps({k: it.get(k) for k in ITEM_FIELDS}, ensure_ascii=False) + "\n")
@@ -593,7 +621,7 @@ def build(d: date | None = None, llm=None, now: datetime | None = None, params: 
     meta["finished_at"] = iso(now_taipei() if now is None else started)
     meta["seconds"] = round((parse_ts(meta["finished_at"]) - started).total_seconds(), 1)
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-    csv_path = out_dir / f"{d}.csv"
+    csv_path = out_dir / f"{key}.csv"
     tmp = csv_path.with_suffix(".csv.tmp")
     with open(tmp, "w", encoding="utf-8", newline="") as f:          # 寫完才改名：A 不會讀到寫一半的檔
         w = csv.DictWriter(f, fieldnames=CSV_COLUMNS)
