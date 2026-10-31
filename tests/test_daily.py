@@ -55,3 +55,20 @@ def test_budget_exhausted_still_runs_run_all(tmp_path):
     order = [ln.split()[0] for ln in (tmp_path / "order.txt").read_text().splitlines()]
     assert "news_collect.py" not in order
     assert order[order.index("run_all.py"):] == ["run_all.py", "backup.py", "notify.py", "notify.py"]
+
+
+def test_news_scoring_off(tmp_path, monkeypatch):
+    """NEWS_SCORING=off：晚上排程略過新聞評分，其他步驟照跑。"""
+    for n in ("collect_daily.py", "chips.py", "market.py", "corp_actions.py", "news_collect.py", "news_scoring.py",
+              "run_all.py", "backup.py", "notify.py"):
+        _fake(tmp_path, n, "")
+    (tmp_path / ".env").write_text("NEWS_SCORING=off\n", encoding="utf-8")
+    monkeypatch.delenv("NEWS_SCORING", raising=False)
+    m = _load(tmp_path)
+    m.MIN_STEP_SEC = 0
+    assert m.main(["evening"], python=sys.executable, budget=60) == 0
+    order = [ln.split()[0] for ln in (tmp_path / "order.txt").read_text().splitlines()]
+    assert "news_scoring.py" not in order and order[-3:] == ["run_all.py", "backup.py", "notify.py"]
+    assert "NEWS_SCORING=off" in (tmp_path / "logs" / "daily.log").read_text(encoding="utf-8")
+    monkeypatch.setenv("NEWS_SCORING", "on")                        # 環境變數優先
+    assert m.news_scoring_enabled()

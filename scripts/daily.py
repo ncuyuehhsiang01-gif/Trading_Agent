@@ -41,6 +41,25 @@ NOTIFY_TIMEOUT = 120
 MIN_STEP_SEC = 30               # 剩餘時間少於這個就不再開始新的收集步驟
 
 
+def _env(key: str) -> str | None:
+    """環境變數優先，其次讀 .env（同 notify.py）；只讀這一個 key。"""
+    v = os.environ.get(key)
+    if v:
+        return v.strip()
+    env = ROOT / ".env"
+    if env.exists():
+        for line in env.read_text(encoding="utf-8-sig").splitlines():
+            if line.strip().startswith(key + "="):
+                return line.split("=", 1)[1].strip().strip('"') or None
+    return None
+
+
+def news_scoring_enabled() -> bool:
+    """.env 的 NEWS_SCORING=off → 晚上排程不跑新聞評分（B13 是每晚 LLM 用量最大的一步；新聞模式 shadow 時不影響選股）。
+    關閉後 D-Plan 不引用新聞觀察、新聞分數不再累積；要評分時手動執行 python news_scoring.py。預設開啟。"""
+    return (_env("NEWS_SCORING") or "on").lower() not in ("off", "0", "false", "no")
+
+
 def _log(fh, text: str) -> None:
     fh.write(text if text.endswith("\n") else text + "\n")
     fh.flush()
@@ -73,6 +92,9 @@ def main(argv: list[str] | None = None, python: str | None = None, budget: float
     steps = COLLECT[args.phase]
     if args.dry_run:
         for s, t in steps:
+            if s[0] == "news_scoring.py" and not news_scoring_enabled():
+                print("news_scoring.py 略過（NEWS_SCORING=off）")
+                continue
             print(" ".join(s), t or "（剩餘時間）")
         print(f"run_all.py --phase {args.phase}；backup.py；notify.py run --phase {args.phase}")
         return 0
@@ -89,6 +111,9 @@ def main(argv: list[str] | None = None, python: str | None = None, budget: float
                 _log(fh, f"--- 略過 {script[0]}：收集時間剩 {left:.0f} 秒")
                 continue
             extra = []
+            if script[0] == "news_scoring.py" and not news_scoring_enabled():
+                _log(fh, "--- 略過 news_scoring.py：.env 設定 NEWS_SCORING=off（要評分時手動執行 python news_scoring.py）")
+                continue
             if script[0] == "news_scoring.py":
                 limit = left
                 extra = ["--max-sec", str(int(max(0, left - 60)))]   # 留 60 秒寫檔

@@ -36,6 +36,8 @@ def work(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "OFFICIAL_DIR", str(tmp_path / "official"))
     monkeypatch.setattr(config, "OUTPUT_DIR", str(tmp_path / "output"))
     monkeypatch.setattr(config, "DATAPACK_PATTERN", str(tmp_path / "state" / "datapack_{trade_date}.json"))
+    # 提交紀錄也指到暫存資料夾：否則會讀到開發資料夾 logs/submissions.csv 指向的真實 D-Plan（A 10/31 回報 4 個測試失敗）
+    monkeypatch.setattr(config, "SUBMISSIONS_PATH", str(tmp_path / "logs" / "submissions.csv"))
     return tmp_path
 
 
@@ -246,7 +248,8 @@ def test_official_filename_picks_latest_and_checks_content(work):
     _put_official_name(work, "DataPack_396_2026-10-28.json", "2026-10-27T18:58:18+08:00")
     _put_official_name(work, "DataPack_396_2026-10-28 (1).json", "2026-10-27T21:37:00+08:00")
     _put_official_name(work, "DataPack_396_2026-10-28 (2).json", "2026-10-27T23:00:00+08:00", trade_date="2026-10-29")
-    (work / "state" / "datapack_x_2026-10-28.json").write_text('{"doc_type": "D-Plan"}', encoding="utf-8")
+    (work / "state" / "DataPack_9_2026-10-28.json").write_text('{"doc_type": "D-Plan"}', encoding="utf-8")
+    _put_official_name(work, "datapack_2026-10-28.old.json", "2026-10-28T23:59:00+08:00")   # B-N35：不是官方檔名 → 不算
     notes = []
     p = ledger.find_datapack(date(2026, 10, 28), notes)
     assert p.name == "DataPack_396_2026-10-28 (1).json"
