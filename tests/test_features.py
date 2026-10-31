@@ -319,3 +319,17 @@ def test_yfinance_failure_uses_cache_and_official(tmp_path, monkeypatch):
     monkeypatch.setattr(ft, "download", lambda u, end=None: {"2330": _bars()})
     bars2, notes2 = ft.get_bars(D, universe)
     assert notes2 == [] and ft.load_bars_cache()["2330"].index[-1].date() == D
+
+
+def test_fill_missing_from_cache_keeps_old_codes():
+    """v3.2.3（Q-1029-04）：yfinance 大致成功但少了某檔 → 用舊快取補該檔；快取存檔時保留舊快取有的股票。"""
+    idx = pd.to_datetime(["2026-10-26", "2026-10-27"])
+    df = pd.DataFrame({"Open": [1.0, 2.0], "High": [1.0, 2.0], "Low": [1.0, 2.0], "Close": [1.0, 2.0], "Volume": [1, 2]},
+                      index=idx)
+    bars = {"1111": df.copy()}
+    cache = {"1111": df.copy(), "3163": df.copy()}
+    uni = [{"code": "1111"}, {"code": "3163"}]
+    notes = ft.fill_missing_from_cache(date(2026, 10, 28), uni, bars, cache)
+    assert "3163" in bars and bars["3163"].index[-1] == pd.Timestamp("2026-10-27")
+    assert any("3163" in n for n in notes)
+    assert ft.fill_missing_from_cache(date(2026, 10, 28), uni, bars, cache) == []

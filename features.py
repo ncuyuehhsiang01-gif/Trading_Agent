@@ -491,6 +491,40 @@ def load_bars_cache() -> dict[str, pd.DataFrame] | None:
         return None
 
 
+def fill_missing_from_cache(d: date, universe: list[dict], bars: dict[str, pd.DataFrame],
+                            cache: dict[str, pd.DataFrame]) -> list[str]:
+    """yfinance 大致成功（≥ 80%）但個別股票沒有資料時，用舊快取補該股，再以官方價量補到 d 的前一個交易日
+    （d 當天由 build 的 fill_last_bar 補）。10/28 的 3163 即因此整列空白（Q-1029-04）。回傳 notes。"""
+    from trade_calendar import trade_dates_between
+    miss = [u["code"] for u in universe if u["code"] not in bars]
+    if not miss:
+        return []
+    ts = pd.Timestamp(d)
+    got, none = [], []
+    for c in miss:
+        v = cache.get(c)
+        if v is None or v.empty:
+            none.append(c)
+            continue
+        v = v[v.index < ts]
+        if v.empty:
+            none.append(c)
+            continue
+        sub = {c: v}
+        for x in trade_dates_between(v.index[-1].date(), d)[1:-1]:
+            off = load_official_bars(x)
+            if c in off:
+                fill_last_bar(x, sub, {c: off[c]})
+        bars[c] = sub[c]
+        got.append(c)
+    out = []
+    if got:
+        out.append(f"yfinance 少了 {len(miss)} 檔：{'、'.join(got)} 改用日線快取補（再以官方價量補到 d）")
+    if none:
+        out.append(f"yfinance 少了 {'、'.join(none)}，快取也沒有，該檔特徵空白")
+    return out
+
+
 def get_bars(d: date, universe: list[dict]) -> tuple[dict[str, pd.DataFrame], list[str]]:
     """yfinance 日線；失敗或大多數股票沒有資料時改用快取＋官方價量逐日補。回傳 (bars, notes)。"""
     import data_official as do
@@ -503,8 +537,10 @@ def get_bars(d: date, universe: list[dict]) -> tuple[dict[str, pd.DataFrame], li
         err = str(e)
     n_ok = sum(1 for u in universe if bars and u["code"] in bars)
     if bars is not None and n_ok >= 0.8 * len(universe):
+        old = load_bars_cache() or {}
+        notes += fill_missing_from_cache(d, universe, bars, old)
         try:
-            save_bars_cache(bars)
+            save_bars_cache({**old, **bars})           # 這次沒抓到的股票保留舊快取，不被部分結果覆蓋（Q-1029-04）
         except Exception as e:
             notes.append(f"日線快取存檔失敗：{e}")
         return bars, notes
