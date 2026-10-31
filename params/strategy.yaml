@@ -144,9 +144,12 @@ exits:                          # B8 停損與出場（A10）
   chips_exit_days: 2            # 連續 2 個交易日 < −20 才出場（第 3 個交易日賣出）；第 2 日回到 ≥ −20 就重算（策略組 10/31）
   ma20_break_days: 2            # 連續 2 個交易日收盤 < MA20 → 出場（W3）
   ma20_break_tiers: [A, B]      # 只對買進時為 A、B 層的持股適用（策略組 10/27 選 b）；C、D 層與層級不明的不適用
-  ai_exit: null                 # C、D 層持股 AIMomentumScore 連續 N 日 < 50 → 出場（策略組 10/31 列在冷卻期的出場原因，是否新增待確認 Q-A）。
-                                #   10/30 重播：C 層持股 16 檔中 11 檔（含 2330）當天 AI < 50，啟用後 2 個交易日內可能大量賣出 → 先停用；
-                                #   啟用寫法：{tiers: [C, D], min: 50, days: 2}
+  ai_exit: {tiers: [C, D], min: 50, days: 2}   # C、D 層持股 AIMomentumScore 連續 2 日 < 50 → 第 3 日賣出（策略組 10/31 Q-A 選 (a)）；填 null 停用。
+                                #   注意：10/30 的 C 層持股 16 檔中 11 檔（含 2330）AI < 50，若 11/2 仍 < 50，11/3 的 D-Plan 會賣出
+  stop_pause: {industry_loss_ratio: 0.5, total_loss_ratio: 0.6, hard_floor: 0.15, drop_days: 3, drop_each: 0.03, drop_today: 0.05}
+                                # 停損暫停（策略組 10/31 Q-C）：子產業 > 50% 持股虧損 → 該子產業停損暫停；全部 > 60% → 全部暫停；
+                                #   暫停時觸及停損只在特殊情況賣（移動停損且仍獲利、連續 3 日每日跌 > 3%、當日跌 > 5%）；
+                                #   虧損 > 買進成本 15% 一律賣（硬底線）；只停停損，籌碼、MOPS、每週換股照常；填 null 停用
   cooldown: {days: 3, reasons: [chips, stop, mops, ai], tiers: [C, D]}   # 冷卻期（策略組 10/31）：因籌碼、停損、MOPS、
                                 #   C／D 層 AI 轉弱出場的股票，出場後 3 個交易日內不得由 C 層（及 D 層，Q-B 待確認、A 建議）買回；
                                 #   每週調整的正常換股、A／B 層重新符合資格、已持有的股票不受限

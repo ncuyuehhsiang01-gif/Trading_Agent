@@ -241,6 +241,14 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
         industries = [s for s in strat["weekly"]["selected"] if s not in plan.demoted]
     kept_roles = {c: (positions.get(c) or {}).get("role", "main") for c in plan.keep}
     total_max = P.strategy["holdings"]["total_max"]
+
+    def fixed_w(pl) -> dict[str, float]:
+        """減碼目標＋停損暫停而續抱的股票（權重固定在目前，不加碼，策略組 10/31）。"""
+        out = {c: tw for c, (tw, _) in pl.trims.items()}
+        for c in pl.paused:
+            if c in holdings and c not in out and prev_close.get(c):
+                out[c] = holdings[c] * prev_close[c] / float(state["nav"])
+        return out
     # 冷卻期（策略組 10/31）：籌碼、停損、MOPS、C／D 層 AI 轉弱出場的股票，出場後 3 個交易日內不由 C、D 層買回
     if "exits_log" in prev:
         exits_log = dict(prev.get("exits_log") or {})
@@ -256,7 +264,7 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
         try:
             a = al.allocate(scores, state, prev_close, P, keep=plan.keep if holdings else None,
                             exclude=set(plan.sells) | veto, etf_holdings=etf_holdings, industries=industries,
-                            kept_roles=kept_roles, trim_to={c: tw for c, (tw, _) in plan.trims.items()},
+                            kept_roles=kept_roles, trim_to=fixed_w(plan),
                             weekly=weekly_run, best=best_prev, max_total=10 ** 6, cooldown=cool_set)
         except al.InsufficientCandidates as e:
             raise _unavailable(f"配置失敗：{e}")
@@ -269,7 +277,7 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
         if not demoted_kept:
             a = al.allocate(scores, state, prev_close, P, keep=plan.keep, exclude=set(plan.sells) | veto,
                             etf_holdings=etf_holdings, industries=industries, kept_roles=kept_roles,
-                            trim_to={c: tw for c, (tw, _) in plan.trims.items()}, weekly=weekly_run, best=best_prev,
+                            trim_to=fixed_w(plan), weekly=weekly_run, best=best_prev,
                             cooldown=cool_set)
             break
         c = demoted_kept[0]
@@ -297,7 +305,7 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
             swap_out.add(f_c)
             b = al.allocate(scores, state, prev_close, P, keep=plan.keep, exclude=set(plan.sells) | veto | swap_out,
                             etf_holdings=etf_holdings, industries=industries, kept_roles=kept_roles,
-                            trim_to={c: tw for c, (tw, _) in plan.trims.items()}, weekly=weekly_run, best=best_prev,
+                            trim_to=fixed_w(plan), weekly=weekly_run, best=best_prev,
                             max_total=10 ** 6, cooldown=cool_set)
             if len(b.shares) > total_max:
                 plan.sells[k_c], plan.kinds[k_c] = "每週調整：第 5 名以後換股（C5）", "c5"

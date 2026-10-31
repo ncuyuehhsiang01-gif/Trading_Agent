@@ -5,6 +5,9 @@
    加碼後加權平均）、進場後最高收盤、停損、連續收在 MA20 之下的天數、持有計時起點；除權息日依 ref_price ÷ prev_close 調整（B12）。
 2. 停損：T-1 收盤 ≤ max(初始停損, 移動停損) → SELL_ALL；初始停損 = max(買進價 × (1 − 8%), 買進價 − 2.5 × ATR14)（W2）；
    移動停損 = max(昨日移動停損, 最高收盤 − 2.0 × ATR14)。
+   停損暫停（`exits.stop_pause`，策略組 10/31）：同一子產業超過 50% 持股虧損 → 該子產業停損暫停；全部持股超過 60% 虧損 →
+   全部停損暫停。暫停期間觸及停損價只在特殊情況賣出（觸及移動停損且賣出後仍獲利、連續 3 日每日跌超過 3%、當日跌超過 5%）；
+   虧損超過買進成本 15% 一律賣出（硬底線）。只暫停停損，籌碼、MOPS、每週換股照常。
 3. 籌碼分數連續 `exits.chips_exit_days`（2）個交易日 < −20 → SELL_ALL，即第 3 個交易日賣出（U10；策略組 10/31）。
 4. 連續 2 日收盤跌破 MA20 → SELL_ALL（W3；只適用買進時為 A、B 層的持股，`exits.ma20_break_tiers`，策略組 10/27）。
 4b. C、D 層持股 AIMomentumScore 連續 2 日 < 50 → SELL_ALL（`exits.ai_exit`，策略組 10/31）。
@@ -172,6 +175,7 @@ class ExitPlan:
     weekly: bool = False
     notes: list[str] = field(default_factory=list)
     kinds: dict[str, str] = field(default_factory=dict)        # 代號 → 出場原因類別（冷卻期用）
+    paused: set[str] = field(default_factory=set)              # 觸及停損但停損暫停而續抱的股票（不加碼）
 
 
 def is_week_end(d: date) -> bool:
@@ -200,6 +204,57 @@ def in_top(c: str, scores: dict, P, main_subs) -> bool:
     return c in ranked[:P.strategy["holdings"]["per_industry"]]
 
 
+def recent_chg(d: date | None, n: int) -> dict[str, list]:
+    """最近 n 個交易日（d 往前）的日漲跌幅 chg_1d（特徵表，還原價）；{代號: [d, d−1, …]}，缺資料為 None。"""
+    import csv as _csv
+    import trade_calendar as tc2
+    out: dict[str, list] = {}
+    if d is None:
+        return out
+    x = d
+    for k in range(n):
+        p = _p(config.FEATURES_DIR) / f"{x.isoformat()}.csv"
+        rows = {}
+        if p.exists():
+            with p.open(encoding="utf-8-sig", newline="") as f:
+                for r in _csv.DictReader(f):
+                    try:
+                        rows[r["code"]] = float(r["chg_1d"]) if r.get("chg_1d") not in (None, "") else None
+                    except ValueError:
+                        rows[r["code"]] = None
+        for c in set(out) | set(rows):
+            out.setdefault(c, [None] * k).append(rows.get(c))
+        x = tc2._step(x, -1)
+    return out
+
+
+def stop_pause_state(holdings: dict, positions: dict, st: dict, prev_close: dict, d: date | None, SP, plan) -> tuple:
+    """停損暫停（策略組 10/31）。虧損 = T-1 收盤市值 − 預估賣出費用 − 買進成本（含手續費）< 0。
+    子產業虧損檔數 ÷ 該子產業持股檔數 > industry_loss_ratio → 該子產業暫停；全部 > total_loss_ratio → 全部暫停。
+    回傳 (pnl, 暫停的子產業, 是否全部暫停, 最近日漲跌幅)。"""
+    pnl: dict[str, float] = {}
+    if not SP:
+        return pnl, set(), False, {}
+    for c, n in holdings.items():
+        ep, close = (positions.get(c) or {}).get("entry_price"), prev_close.get(c)
+        if ep and close:
+            pnl[c] = close * n * (1 - config.FEE_RATE - config.SELL_TAX_RATE) - ep * n * (1 + config.FEE_RATE)
+    by_sub: dict[str, list] = {}
+    for c in holdings:
+        by_sub.setdefault((st.get(c) or {}).get("sub_industry"), []).append(c)
+    paused = set()
+    for sub, cs in by_sub.items():
+        lose = sum(1 for c in cs if pnl.get(c, 0) < 0)
+        if sub and lose / len(cs) > float(SP["industry_loss_ratio"]):
+            paused.add(sub)
+            plan.notes.append(f"停損暫停：{sub} {lose}／{len(cs)} 檔虧損（> {SP['industry_loss_ratio']:.0%}）")
+    lose_all = sum(1 for c in holdings if pnl.get(c, 0) < 0)
+    pause_all = bool(holdings) and lose_all / len(holdings) > float(SP["total_loss_ratio"])
+    if pause_all:
+        plan.notes.append(f"停損暫停：全部持股 {lose_all}／{len(holdings)} 檔虧損（> {SP['total_loss_ratio']:.0%}）")
+    return pnl, paused, pause_all, recent_chg(d, int(SP.get("drop_days") or 3))
+
+
 def daily_exits(positions: dict, scores: dict, state: dict, prev_close: dict[str, float], P,
                 mops: dict[str, str] | None = None, *, d: date | None = None, main_subs=None,
                 best=None) -> ExitPlan:
@@ -212,6 +267,8 @@ def daily_exits(positions: dict, scores: dict, state: dict, prev_close: dict[str
     mops = mops or scores.get("mops_negative") or {}
     AE = X.get("ai_exit") or None
     cdays = int(X.get("chips_exit_days") or 1)
+    SP = X.get("stop_pause") or None
+    pnl, paused_subs, pause_all, drops = stop_pause_state(holdings, positions, st, prev_close, d, SP, plan)
     ow_need = int(W.get("overweight_trim_days") or 1)
     for c in sorted(holdings):
         o = positions.get(c) or {}
@@ -226,11 +283,36 @@ def daily_exits(positions: dict, scores: dict, state: dict, prev_close: dict[str
         if c in mops:
             plan.sells[c], plan.kinds[c] = f"MOPS 重大負面：{mops[c]}", "mops"
             continue
-        if stop is not None and close is not None and close <= stop:
-            plan.sells[c] = (f"停損：T-1 收盤 {close:g} ≤ 停損價 {stop:.2f}（初始 {o.get('init_stop') or 0:.2f}、"
-                             f"移動 {o.get('trail_stop') or 0:.2f}）")
+        paused = bool(SP) and (pause_all or s_.get("sub_industry") in paused_subs)
+        cost = (o.get("entry_price") or 0) * holdings[c] * (1 + config.FEE_RATE)
+        if paused and c in pnl and cost > 0 and pnl[c] <= -float(SP["hard_floor"]) * cost:
+            plan.sells[c] = (f"停損暫停中，但虧損 {-pnl[c] / cost:.1%} 超過買進成本 {SP['hard_floor']:.0%}"
+                             f"（硬底線，策略組 10/31）")
             plan.kinds[c] = "stop"
             continue
+        if stop is not None and close is not None and close <= stop:
+            base = (f"停損：T-1 收盤 {close:g} ≤ 停損價 {stop:.2f}（初始 {o.get('init_stop') or 0:.2f}、"
+                    f"移動 {o.get('trail_stop') or 0:.2f}）")
+            if not paused:
+                plan.sells[c], plan.kinds[c] = base, "stop"
+                continue
+            dd = drops.get(c) or []
+            if c in pnl and pnl[c] > 0 and o.get("trail_stop") and close <= o["trail_stop"]:
+                special = f"觸及移動停損且賣出後仍獲利 {pnl[c]:,.0f} 元"
+            elif len(dd) >= int(SP["drop_days"]) and all(x is not None and x < -float(SP["drop_each"]) for x in dd):
+                special = f"連續 {SP['drop_days']} 日每日跌超過 {SP['drop_each']:.0%}"
+            elif dd and dd[0] is not None and dd[0] < -float(SP["drop_today"]):
+                special = f"當日跌 {dd[0]:.2%}，超過 {SP['drop_today']:.0%}"
+            else:
+                special = None
+            scope = "全部持股" if pause_all else f"子產業 {s_.get('sub_industry')}"
+            if special:
+                plan.sells[c] = f"{base}；{scope}停損暫停中，但符合特殊情況：{special}（策略組 10/31）"
+                plan.kinds[c] = "stop"
+                continue
+            plan.notes.append(f"{c} 觸及停損（T-1 收盤 {close:g} ≤ {stop:.2f}），但{scope}停損暫停中、不符合特殊情況 → 續抱"
+                              f"、不加碼（策略組 10/31）")
+            plan.paused.add(c)
         if o["chips_low_days"] >= cdays:
             plan.sells[c] = (f"籌碼轉弱：籌碼分數連續 {o['chips_low_days']} 個交易日 < {X['chips_exit_max']:g}"
                              f"（今日 {chs:g}；U10、策略組 10/31）")

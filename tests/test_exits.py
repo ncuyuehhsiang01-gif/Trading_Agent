@@ -4,6 +4,8 @@
 """
 from datetime import date
 
+import copy
+
 import pytest
 
 import exits as ex
@@ -258,3 +260,31 @@ def test_cooldown_window_and_log():
     plan = ex.ExitPlan(sells={"Q": "停損"}, kinds={"Q": "stop"})
     out = ex.update_exits_log(log, plan, date(2026, 11, 2))
     assert out["Q"] == {"date": "2026-11-02", "type": "stop"} and "Z" in out
+
+
+def test_stop_pause_by_industry_and_hard_floor():
+    """策略組 10/31：同一子產業 > 50% 持股虧損 → 該子產業停損暫停；暫停時觸及停損只在特殊情況賣；虧損 > 15% 一律賣。"""
+    scores = scores_of([st("A", "S1", 60), st("B", "S1", 60), st("C", "S1", 60), st("D", "S2", 60)], {"S1": 1, "S2": 2})
+    pos = {"A": {"stop": 95.0, "trail_stop": 95.0, "entry_price": 100.0},     # 觸及停損、虧損 → 暫停、續抱
+           "B": {"stop": 80.0, "entry_price": 100.0},                         # 虧損但未觸及停損
+           "C": {"stop": 70.0, "entry_price": 100.0},                         # 虧損 20% → 硬底線
+           "D": {"stop": 95.0, "trail_stop": 95.0, "entry_price": 100.0}}     # S2 只有 1 檔且虧損 → 也暫停
+    pc = {"A": 94.0, "B": 90.0, "C": 80.0, "D": 94.0}
+    plan = ex.daily_exits(pos, scores, _state({k: 1000 for k in pos}), pc, P, mops={})
+    assert "A" not in plan.sells and "B" not in plan.sells and "D" not in plan.sells
+    assert plan.kinds["C"] == "stop" and "硬底線" in plan.sells["C"]
+    assert any("停損暫停" in n for n in plan.notes)
+    P2 = copy.deepcopy(P)
+    P2.strategy["exits"]["stop_pause"] = None                               # 停用 → A、D 照常停損
+    plan = ex.daily_exits(pos, scores, _state({k: 1000 for k in pos}), pc, P2, mops={})
+    assert plan.kinds.get("A") == "stop" and plan.kinds.get("D") == "stop" and "C" not in plan.sells
+
+
+def test_stop_pause_special_profit_on_trailing_stop():
+    """暫停時，觸及移動停損且賣出後仍獲利 → 賣出（特殊情況 A）。"""
+    scores = scores_of([st("A", "S1", 60), st("B", "S1", 60), st("C", "S1", 60)], {"S1": 1})
+    pos = {"A": {"stop": 120.0, "trail_stop": 120.0, "entry_price": 100.0},   # 獲利中觸及移動停損
+           "B": {"stop": 80.0, "entry_price": 100.0}, "C": {"stop": 80.0, "entry_price": 100.0}}
+    pc = {"A": 119.0, "B": 95.0, "C": 95.0}
+    plan = ex.daily_exits(pos, scores, _state({k: 1000 for k in pos}), pc, P, mops={})
+    assert plan.kinds.get("A") == "stop" and "特殊情況" in plan.sells["A"]

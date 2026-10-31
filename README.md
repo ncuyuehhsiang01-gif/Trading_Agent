@@ -71,7 +71,7 @@ AI CUP 2026 玉山人工智慧公開挑戰賽「Agent 基金經理人」參賽�
 | v3.2.1 買進籌碼下限 −20、`counter_evidence` 由程式填入、遞補名額說明 | A | `scoring.py`、`allocation.py`、`scoring_engine.py` | ✅ 10/27 |
 | B13 新聞分數檔名改為 T-1（休市日不讀到舊分數） | B | `news_scoring.py` | ✅ 10/31（`b/news-key`，與 v3.2.3 一起） |
 | v3.2.2 策略組 10/27 回覆、`fill_mode: rank` | A | `exits.py`、`allocation.py`、`scoring_engine.py`、`params/` | ✅ 10/27 |
-| v3.2.3 MOPS 誤判、籌碼連續 2 日、冷卻期、③(c)、最小部位、換股續抱、下限 22 檔、`features.py` 快取 | A | `scoring.py`、`exits.py`、`allocation.py`、`scoring_engine.py`、`features.py`、`params/` | ✅ 10/31 |
+| v3.2.3 MOPS 誤判、籌碼連續 2 日、冷卻期、C／D 層 AI 出場、停損暫停、③(c)、最小部位、換股續抱、下限 22 檔、`features.py` 快取 | A | `scoring.py`、`exits.py`、`allocation.py`、`scoring_engine.py`、`features.py`、`params/` | ✅ 10/31 |
 
 ### 版本
 
@@ -88,7 +88,7 @@ AI CUP 2026 玉山人工智慧公開挑戰賽「Agent 基金經理人」參賽�
 | **v3.2** | 2026-10-25 | `66dd496`（PR #23–#25） | **開賽版**：新持股結構（選股設計 v2.3）、U1／W4、10/23 颱風休市、DataPack 官方檔名、`llm.mode: single`、新聞 `shadow` |
 | v3.2.1 | 2026-10-27 | `5b5d007` | 買進籌碼下限 −20（與出場門檻一致）、`counter_evidence` 由程式填入、遞補名額說明 |
 | v3.2.2 | 2026-10-27 晚 | `781e1f2` | 策略組 10/27 回覆（MA20 出場只適用 A、B 層、主力子產業至少 1 檔自己的股票）；買進籌碼下限 −10、`fill_mode: rank`（A 暫定）；細節見 `CHANGELOG.md` |
-| v3.2.3 | 2026-10-31 | 合併 `a/v3.2.3` 的 commit | MOPS 只看實際填寫內容、籌碼連續 2 日出場、冷卻期 3 日、超限連續 3 日才減回、新買進最小部位 2%、每週換股續抱較高分持股、本隊下限 22 檔、`features.py` 快取補缺、`b/news-key`；細節見 `CHANGELOG.md` |
+| v3.2.3 | 2026-10-31 | 合併 `a/v3.2.3` 的 commit | MOPS 只看實際填寫內容、籌碼連續 2 日出場、冷卻期 3 日、C／D 層 AI 連續 2 日 < 50 出場、停損暫停（多數持股虧損時）、超限連續 3 日才減回、新買進最小部位 2%、每週換股續抱較高分持股、本隊下限 22 檔、`features.py` 快取補缺、`b/news-key`；細節見 `CHANGELOG.md` |
 
 - 版號規則：大版本 = 系統的主要階段（v1 正式規則、v2 每日流程、v3 評分引擎與策略 v3）；開賽後修 bug 或改參數用 v3.2.1、v3.2.2…，策略改版（例如新聞由影子模式轉為正式計分）用 v3.3。
 - 文件有自己的修訂號（例如計畫 v3.1、協作約定 v1.3.1、contracts v1.7、選股設計 v2.1），一律寫出文件名稱，不和程式版本混用。計畫 v3.x 與程式 v3.x 都對應策略 v3。
