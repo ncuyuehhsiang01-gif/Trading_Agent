@@ -56,7 +56,8 @@ def _env(key: str) -> str | None:
 
 def news_scoring_enabled() -> bool:
     """.env 的 NEWS_SCORING=off → 晚上排程不跑新聞評分（B13 是每晚 LLM 用量最大的一步；新聞模式 shadow 時不影響選股）。
-    關閉後 D-Plan 不引用新聞觀察、新聞分數不再累積；要評分時手動執行 python news_scoring.py。預設開啟。"""
+    新聞模式 shadow 時 D-Plan 本來就不引用新聞，關閉只是不再累積新聞分數（之後評估新聞改 on 會少資料）；
+    要評分時手動執行 python news_scoring.py。預設開啟（A 10/31：先跑到 11/6，評估後再決定是否關閉）。"""
     return (_env("NEWS_SCORING") or "on").lower() not in ("off", "0", "false", "no")
 
 
