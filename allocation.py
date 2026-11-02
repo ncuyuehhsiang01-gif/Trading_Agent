@@ -242,13 +242,14 @@ def allocate(scores: dict, state: dict, prev_close: dict[str, float], P=None, *,
              industries: list[str] | None = None, kept_roles: dict[str, str] | None = None,
              max_total: int | None = None, trim_to: dict[str, float] | None = None,
              weekly: bool = False, best: list[str] | None = None,
-             cooldown: set[str] | None = None) -> Allocation:
+             cooldown: set[str] | None = None, no_add: set[str] | None = None) -> Allocation:
     """建倉／補位／每週調整的配置。
 
     keep：續抱的持股（A10 決定；None = 全部續抱）；exclude：今天不買的代號（預設含不續抱的持股，避免同一天賣了又買）；
     industries：本週主力子產業（None = 依分數前 6 名）；kept_roles：續抱持股的角色（main／best／main+best／fill）；
     trim_to：今天減碼的持股 → 目標權重；weekly：每週調整日（續抱股依新排名調整權重、全池最佳重選）；
-    best：上週選出的全池最佳（非每週調整日沿用）；cooldown：冷卻期中的代號（不得由 C、D 層買進，策略組 10/31）。"""
+    best：上週選出的全池最佳（非每週調整日沿用）；cooldown：冷卻期中的代號（不得由 C、D 層買進，策略組 10/31）；
+    no_add：出場計數已開始累計的續抱股（目標權重不高於目前、不分剩餘預算；可以減碼，v3.2.5）。"""
     if P is None:
         import scoring
         P = scoring.load_params()
@@ -352,12 +353,18 @@ def allocate(scores: dict, state: dict, prev_close: dict[str, float], P=None, *,
         steps.append(f"總持股不足 {H['total_min']} 檔：C 層補入 {c}")
         n_now += 1
     TD = (P.strategy.get("tiers") or {}).get("D") or {}
-    if n_now < H["total_min"] and TD.get("enabled"):
+
+    def d_pool() -> list[str]:
+        """最後補足層（D，暫定）的候選：沒有層級、通過基本資格、籌碼 ≥ 下限、當日漲幅 ≤ 上限。"""
+        if not TD.get("enabled"):
+            return []
         cmin = (P.strategy.get("tiers") or {}).get("chips_min")
-        pool = sorted((c for c, x in st.items() if c not in used and c not in block_d and not x.get("tier") and not x.get("eligibility_fails")
+        return sorted((c for c, x in st.items() if c not in used and c not in block_d and not x.get("tier") and not x.get("eligibility_fails")
                        and (cmin is None or (x.get("chips") or {}).get("score") is None or x["chips"]["score"] >= cmin)
                        and ((x.get("raw") or {}).get("chg_1d") is not None)
                        and x["raw"]["chg_1d"] <= TD["chg_1d_max"]), key=lambda c: (-_ai(st, c), c))
+    if n_now < H["total_min"] and TD.get("enabled"):
+        pool = d_pool()
         for c in pool[:H["total_min"] - n_now]:
             used.add(c)
             new.append(c)
@@ -404,8 +411,12 @@ def allocate(scores: dict, state: dict, prev_close: dict[str, float], P=None, *,
         if c in keep:
             target[c] = tw
 
+    no_add = set(no_add or ()) & keep - set(trim_to)
+    for c in no_add:
+        target[c] = min(target[c], cur_w[c])
+
     # ---- 6. 剩餘預算 → 前 5 檔（單檔 ≤ 上限）----
-    movable = [c for c in target if (weekly or c in new) and c not in trim_to]
+    movable = [c for c in target if (weekly or c in new) and c not in trim_to and c not in no_add]
 
     m_cap = float(W.get("stock_cap_margin", 0.005))         # 留給整張進位與隔日漲價（個股上限 10%）
 
@@ -475,6 +486,28 @@ def allocate(scores: dict, state: dict, prev_close: dict[str, float], P=None, *,
                 freed -= add
         if "子產業上限" not in " ".join(notes):
             notes.append(f"子產業上限 {float(W['industry_cap']):.0%}（內部 {capi:.1%}）：超過的部分已改分給其他子產業")
+
+    # ---- 7b. 子產業上限刪掉新買進後低於本隊下限 → 由還有空間的子產業再補（v3.2.5；11/03 刪掉 2454、3661 後回到 20 檔）----
+    goal = min(H["total_min"], cap_total)
+    if len(keep) + len(new) < goal:
+        bs = by_sub()
+        cands = [(c, st[c]["tier"]) for c in _pool(st, None, ("A", "B", "C"), used, block)] + [(c, "D") for c in d_pool()]
+        for c, tr in cands:
+            if len(keep) + len(new) >= goal:
+                break
+            if c in used or bs.get(sub_of(c), 0.0) + floor_w > capi + 1e-9:
+                continue
+            used.add(c)
+            new.append(c)
+            tiers[c] = tr
+            target[c] = floor_w
+            roles[c] = "fill"
+            movable.append(c)
+            bs[sub_of(c)] = bs.get(sub_of(c), 0.0) + floor_w
+            steps.append(f"子產業上限刪除新買進後只剩 {len(keep) + len(new) - 1} 檔（本隊下限 {H['total_min']}）："
+                         f"改補 {c}（{sub_of(c)}，{tr} 層，AIMomentumScore {_ai(st, c):.1f}）")
+        if len(keep) + len(new) < goal:
+            notes.append(f"子產業上限處理後只有 {len(keep) + len(new)} 檔，其他子產業也沒有可補的股票（本隊下限 {H['total_min']}）")
 
     # ---- 8. 預算（可用現金）與 Active Share 預檢 ----
     sells = sum(holdings[c] * prev_close[c] for c in holdings if c not in keep)

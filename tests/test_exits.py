@@ -288,3 +288,12 @@ def test_stop_pause_special_profit_on_trailing_stop():
     pc = {"A": 119.0, "B": 95.0, "C": 95.0}
     plan = ex.daily_exits(pos, scores, _state({k: 1000 for k in pos}), pc, P, mops={})
     assert plan.kinds.get("A") == "stop" and "特殊情況" in plan.sells["A"]
+
+
+def test_pending_exits_counts_started():
+    """v3.2.5：出場計數已開始累計（第 1 日）的續抱股 → 權重固定、不加碼（11/03 的 2377 加碼隔天就 MA20 出場）。"""
+    pos = {"B1": {"tier": "B", "below_ma20_days": 1}, "C1": {"tier": "C", "below_ma20_days": 1},
+           "C2": {"tier": "C", "ai_low_days": 1}, "X": {"tier": "A", "chips_low_days": 1}, "OK": {"tier": "B"}}
+    out = ex.pending_exits(pos, set(pos), P)
+    assert set(out) == {"B1", "C2", "X"}                       # C 層不適用 MA20 出場
+    assert "MA20" in out["B1"] and "AIMomentumScore" in out["C2"] and "籌碼" in out["X"]

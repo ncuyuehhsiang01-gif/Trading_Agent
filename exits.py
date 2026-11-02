@@ -255,6 +255,27 @@ def stop_pause_state(holdings: dict, positions: dict, st: dict, prev_close: dict
     return pnl, paused, pause_all, recent_chg(d, int(SP.get("drop_days") or 3))
 
 
+def pending_exits(positions: dict, keep, P) -> dict[str, str]:
+    """出場計數已開始累計、但還沒到出場天數的續抱股（v3.2.5，11/03 的 2377：加碼隔天就因 MA20 出場）。
+    回傳 {代號: 說明}；scoring_engine 把這些股票的權重固定在目前（不加碼）。要在 daily_exits 更新計數之後呼叫。"""
+    X = P.strategy["exits"]
+    AE = X.get("ai_exit") or None
+    mt = X.get("ma20_break_tiers")
+    out: dict[str, str] = {}
+    for c in sorted(keep):
+        o = positions.get(c) or {}
+        why = []
+        if (o.get("below_ma20_days") or 0) >= 1 and (mt is None or o.get("tier") in mt):
+            why.append(f"跌破 MA20 第 {o['below_ma20_days']} 日")
+        if AE and o.get("tier") in AE.get("tiers", ()) and (o.get("ai_low_days") or 0) >= 1:
+            why.append(f"AIMomentumScore < {AE['min']:g} 第 {o['ai_low_days']} 日")
+        if (o.get("chips_low_days") or 0) >= 1:
+            why.append(f"籌碼 < {X['chips_exit_max']:g} 第 {o['chips_low_days']} 日")
+        if why:
+            out[c] = "、".join(why)
+    return out
+
+
 def daily_exits(positions: dict, scores: dict, state: dict, prev_close: dict[str, float], P,
                 mops: dict[str, str] | None = None, *, d: date | None = None, main_subs=None,
                 best=None) -> ExitPlan:

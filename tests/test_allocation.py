@@ -314,3 +314,32 @@ def test_min_new_position_drops_fragments():
     for c in a.shares:
         if c not in held:
             assert a.weights[c] >= 0.02 - 1e-9 or any("仍買進" in n for n in a.notes)
+
+
+def test_industry_cap_removal_tops_up_to_team_min():
+    """v3.2.5（11/03）：補足層補到 22 檔後，子產業上限又刪掉同子產業的新買進 → 改由還有空間的子產業補回 22 檔。"""
+    def tier(i, j):
+        if i == 0:
+            return "A"
+        if i in (1, 2, 3, 4):
+            return "A" if j < 4 else None
+        return None if i == 5 else "C"
+    s, pc = universe(tier=tier, ai=lambda i, j: (95.0 - j) if i == 0 else (70.0 - j if i < 6 else 55.0 - j), per=10)
+    h = {f"0{j:02d}": 610000 for j in range(4)}                    # S0 續抱 4 檔共 24.4%，接近子產業上限
+    h.update({f"{i}{j:02d}": 350000 for i in range(1, 5) for j in range(4)})
+    state = {"as_of": "2026-10-23", "nav": NAV, "cash": NAV - sum(v * 100 for v in h.values()), "holdings": h}
+    a = al.allocate(s, state, pc, P, etf_holdings={}, industries=["S0", "S1", "S2", "S3", "S4"])
+    assert any("子產業上限：005 不買" in n for n in a.notes)
+    assert len(a.shares) == P.strategy["holdings"]["total_min"]
+    assert "600" in a.shares and any("改補 600" in x for x in a.steps)
+
+
+def test_no_add_caps_kept_weight_on_weekly():
+    """v3.2.5：每週調整時，出場計數已開始累計的續抱股不加碼（可以減碼），也不分剩餘預算。"""
+    s, pc = universe()
+    h = {f"{i}{j:02d}": 100000 for i in range(6) for j in range(4)}      # 每檔 1%，每週調整會想加碼
+    state = {"as_of": "2026-10-23", "nav": NAV, "cash": NAV - sum(v * 100 for v in h.values()), "holdings": h}
+    a0 = al.allocate(s, state, pc, P, etf_holdings={}, weekly=True)
+    a1 = al.allocate(s, state, pc, P, etf_holdings={}, weekly=True, no_add={"000", "100"})
+    assert a0.shares["000"] > 100000 and a0.shares["100"] > 100000
+    assert a1.shares["000"] == 100000 and a1.shares["100"] == 100000
