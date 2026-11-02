@@ -39,6 +39,8 @@ RUN_ALL_TIMEOUT = 1800
 BACKUP_TIMEOUT = 600
 NOTIFY_TIMEOUT = 120
 MIN_STEP_SEC = 30               # 剩餘時間少於這個就不再開始新的收集步驟
+NET_WAIT_SEC = 300              # 開始收集前最多等網路幾秒（排程喚醒電腦時 Wi-Fi 常還沒連上；11/2 A）；0 = 不等
+NET_WAIT_INTERVAL = 15
 
 
 def _env(key: str) -> str | None:
@@ -104,6 +106,14 @@ def main(argv: list[str] | None = None, python: str | None = None, budget: float
     problems: list[str] = []
     with open(ROOT / "logs" / "daily.log", "a", encoding="utf-8") as fh:
         _log(fh, f"===== {datetime.now():%Y-%m-%d %H:%M:%S} daily {args.phase}（收集上限 {int(budget)} 秒）")
+        if NET_WAIT_SEC > 0:                    # 等網路的時間不算進收集上限
+            import netwait
+            ok, waited = netwait.wait(NET_WAIT_SEC, NET_WAIT_INTERVAL, log=lambda t: _log(fh, f"--- {datetime.now():%H:%M:%S} {t}"))
+            if not ok:
+                problems.append(f"等網路 {NET_WAIT_SEC} 秒仍連不上（DNS 失敗），照常繼續")
+                _log(fh, f"--- 等網路 {NET_WAIT_SEC} 秒仍連不上，照常繼續")
+            elif waited:
+                _log(fh, f"--- {datetime.now():%H:%M:%S} 網路已連上（等了 {waited:.0f} 秒）")
         start = time.time()
         for script, limit in steps:
             left = budget - (time.time() - start)

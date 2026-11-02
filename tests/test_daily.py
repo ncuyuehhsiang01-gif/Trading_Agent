@@ -11,6 +11,7 @@ def _load(root):
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     m.ROOT = root
+    m.NET_WAIT_SEC = 0                                              # 測試不等網路（等網路另有測試）
     return m
 
 
@@ -72,3 +73,26 @@ def test_news_scoring_off(tmp_path, monkeypatch):
     assert "NEWS_SCORING=off" in (tmp_path / "logs" / "daily.log").read_text(encoding="utf-8")
     monkeypatch.setenv("NEWS_SCORING", "on")                        # 環境變數優先
     assert m.news_scoring_enabled()
+
+
+def test_wait_for_network_then_collect(tmp_path, monkeypatch):
+    """11/2：排程喚醒時網路還沒連上 → 先等，連上才開始收集；等不到照常繼續並列入收集問題。"""
+    import netwait
+    for n in ("collect_daily.py", "chips.py", "market.py", "news_collect.py", "run_all.py", "backup.py", "notify.py"):
+        _fake(tmp_path, n, "")
+    m = _load(tmp_path)
+    m.MIN_STEP_SEC = 0
+    m.COLLECT = {"morning": [(["collect_daily.py"], 5)]}
+    m.NET_WAIT_SEC, m.NET_WAIT_INTERVAL = 30, 15
+    tries = iter([False, False, True])
+    monkeypatch.setattr(netwait, "online", lambda hosts=None: next(tries))
+    monkeypatch.setattr(netwait.time, "sleep", lambda s: None)
+    assert m.main(["morning"], python=sys.executable, budget=60) == 0
+    log = (tmp_path / "logs" / "daily.log").read_text(encoding="utf-8")
+    assert "網路還沒連上" in log and "網路已連上（等了 30 秒）" in log
+    monkeypatch.setattr(netwait, "online", lambda hosts=None: False)
+    (tmp_path / "order.txt").unlink()
+    m.main(["morning"], python=sys.executable, budget=60)
+    lines = (tmp_path / "order.txt").read_text().splitlines()
+    assert lines[0].startswith("collect_daily.py")                  # 等不到也照常收集
+    assert any("等網路 30 秒仍連不上" in ln for ln in lines)          # 列入收集問題通知

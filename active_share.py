@@ -247,6 +247,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {name}\t{w:.4f}")
         return 0 if items else 2
     if args.update:
+        import netwait                          # 週日排程喚醒電腦時先等網路（10/25、11/01 都是連不上 MoneyDJ）
+        ok, waited = netwait.wait(300, 15, log=print)
+        if not ok:
+            print("等網路 300 秒仍連不上，照常嘗試抓取")
         res = update()
         print(f"完成：{res['n_etf']}/30 檔 ETF；檔案 → {res['files'][0]}")
         for n in res["notes"]:
