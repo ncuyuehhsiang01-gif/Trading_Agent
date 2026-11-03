@@ -95,9 +95,18 @@ def load_etf_list() -> list[dict]:
         return [{"code": r["code"].strip(), "name": r["name"].strip()} for r in csv.DictReader(f)]
 
 
+def _has_rows(p: Path) -> bool:
+    try:
+        with open(p, encoding="utf-8-sig", newline="") as f:
+            return next(csv.DictReader(f), None) is not None
+    except OSError:
+        return False
+
+
 def _latest_file() -> Path | None:
-    files = sorted(p for p in _p(config.ETF_HOLDINGS_DIR).glob("20*.csv"))
-    return files[-1] if files else None
+    """最新一個有資料的持股檔（Q-1030-02：10/25 網路斷線寫出只有表頭的檔案，蓋過了舊資料）。"""
+    files = sorted((p for p in _p(config.ETF_HOLDINGS_DIR).glob("20*.csv")), reverse=True)
+    return next((p for p in files if _has_rows(p)), None)
 
 
 def load_holdings(path: str | Path | None = None) -> dict[str, dict[str, float]]:
@@ -204,6 +213,10 @@ def update(today: date | None = None) -> dict:
                         "fetched_at": now_taipei().strftime("%Y-%m-%dT%H:%M:%S+08:00")})
         time.sleep(1)
     out = _p(config.ETF_HOLDINGS_DIR)
+    if not rows:                                    # 全部抓不到（例：網路斷線）→ 不寫空檔，保留舊資料（Q-1030-02）
+        old = _latest_file()
+        notes.append(f"30 檔都沒有抓到，不寫新檔；Active Share 預檢繼續用 {old.name if old else '（沒有舊檔）'}")
+        return {"ok": False, "missing": missing, "files": [str(old) if old else ""], "notes": notes, "n_etf": 0}
     out.mkdir(parents=True, exist_ok=True)
     path = out / f"{today.isoformat()}.csv"
     with open(path, "w", encoding="utf-8", newline="") as f:
@@ -234,6 +247,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {name}\t{w:.4f}")
         return 0 if items else 2
     if args.update:
+        import netwait                          # 週日排程喚醒電腦時先等網路（10/25、11/01 都是連不上 MoneyDJ）
+        ok, waited = netwait.wait(300, 15, log=print)
+        if not ok:
+            print("等網路 300 秒仍連不上，照常嘗試抓取")
         res = update()
         print(f"完成：{res['n_etf']}/30 檔 ETF；檔案 → {res['files'][0]}")
         for n in res["notes"]:

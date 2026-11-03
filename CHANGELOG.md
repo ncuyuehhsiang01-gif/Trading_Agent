@@ -79,3 +79,22 @@
 未放入本版（不影響合規，之後再做）：推論的停損價名稱（LLM 改寫，Q-1102-05）、子產業合計改用投影權重（Q-1102-06）、通知顯示備份狀態與 `backup.py` 時間容差（B）。
 
 給 B（測試）：`tests/test_ledger.py` 有 4 個測試會讀到開發資料夾 `output\`、`logs\` 裡的真實檔案（開發資料夾有 10/25 實測留下的 D-Plan 與 `submissions.csv` 時失敗）→ 請改用暫存資料夾；B-N35（DataPack 檔名比對收緊）未在 `b/news-key`，請另開 PR。
+
+## v3.2.4（2026-11-02，PR `b/handover`，B-N36）
+
+不改介面、不改 `params/`；合併後不需要重跑當天的 D-Plan、不需要 `pip install`。
+
+| 改動 | 原因 | 決定 | 檔案 |
+| --- | --- | --- | --- |
+| 測試的提交紀錄改指到暫存資料夾（`config.SUBMISSIONS_PATH`） | Q-1031-01：開發資料夾有實測留下的 `logs/submissions.csv` 時，4 個 settle 測試讀到真實 D-Plan 而失敗 | B | `tests/test_ledger.py` |
+| DataPack 官方檔名比對只認 `DataPack_<編號>_<日期>.json`（含瀏覽器加的「 (1)」）；`datapack_<日期>.old.json` 等不再當候選 | B-N35：10/27 清晨「共 2 個」 | B | `ledger.py`、`tests/test_ledger.py` |
+| 晚上排程的新聞評分開關：`.env` 設 `NEWS_SCORING=off` 時略過 `news_scoring.py`（`daily.log` 記一行）；預設 `on`，行為不變 | LLM 費用：新聞評分每晚約 4.5–6 萬 input／1.2–1.8 萬 output tokens，約為 D-Plan 改寫的 5–7 倍；新聞 `shadow` 時不影響選股與 D-Plan | B；**先不關，跑到 11/6** 評估新聞開／不開後再決定（A 10/31） | `scripts/daily.py`、`tests/test_daily.py`、`.env.example` |
+| ETF 持股：30 檔都抓不到時不寫空檔；讀取時跳過只有表頭的檔案 | Q-1030-02：10/25 20:48 MoneyDJ 全部 DNS 解析失敗（斷線），寫出只有表頭的 `2026-10-25.csv`，蓋過 10/21 的資料 → 每晚 Active Share 預檢略過。以 10/21 資料試算 10/30 持股 Active Share 最低 51.2%（00984A），本隊門檻 20%，恢復後不改變交易 | B | `active_share.py`、`tests/test_active_share.py` |
+| 週報工具 `scripts/weekly_report.py`（只讀檔：DataPack、官方價量 vwap、D-Plan → 績效、報酬拆解、換手與成本、出場原因、子產業與個股歸因、持股結構） | 協作約定 v1.5 第 12.3 節週報；第一份 `claude/週報_2026-10-30.md` | B | `scripts/weekly_report.py`、`tests/test_weekly_report.py` |
+| 等網路：`daily.py` 開始收集前、`active_share.py --update` 開始抓取前，每 15 秒查一次 DNS（TWSE、TPEx、Yahoo 任一），最多等 300 秒；連上才開始，等不到照常繼續並列入「收集有問題」通知（等待時間不算進收集上限） | 排程喚醒電腦時 Wi-Fi 還沒連上就開始抓：10/30 22:00 收集全部失敗、10/25 20:48 與 11/01 20:15 ETF 持股連不上 MoneyDJ、11/02 08:05 清晨收集 DNS 錯誤（A 11/2） | B（A 11/2 提出；正式電腦另設排程「只有網路可用時才啟動」、關 Wi-Fi 省電） | `netwait.py`（新增）、`scripts/daily.py`、`active_share.py`、`tests/test_netwait.py`（新增）、`tests/test_daily.py` |
+
+排程（A 11/2，正式電腦設定，不改程式）：`daily_evening` 加星期日 22:00；週一的 D-Plan 改由週日晚上 22:30 審核上傳（週五晚上那份照常產出當備案）。
+
+合併後：正式資料夾 Pull，執行一次 `.venv\Scripts\python active_share.py --update`（取得新的 ETF 持股，不呼叫 LLM）；清晨通知確認 Active Share 預檢那一行有數字。
+
+策略組題 5（補足層技術面、`tiers.D`，Q-1102-03）：選 (c)，11/6 第 2 週後重播比較再決定，本版不改。

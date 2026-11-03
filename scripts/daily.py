@@ -39,6 +39,28 @@ RUN_ALL_TIMEOUT = 1800
 BACKUP_TIMEOUT = 600
 NOTIFY_TIMEOUT = 120
 MIN_STEP_SEC = 30               # 剩餘時間少於這個就不再開始新的收集步驟
+NET_WAIT_SEC = 300              # 開始收集前最多等網路幾秒（排程喚醒電腦時 Wi-Fi 常還沒連上；11/2 A）；0 = 不等
+NET_WAIT_INTERVAL = 15
+
+
+def _env(key: str) -> str | None:
+    """環境變數優先，其次讀 .env（同 notify.py）；只讀這一個 key。"""
+    v = os.environ.get(key)
+    if v:
+        return v.strip()
+    env = ROOT / ".env"
+    if env.exists():
+        for line in env.read_text(encoding="utf-8-sig").splitlines():
+            if line.strip().startswith(key + "="):
+                return line.split("=", 1)[1].strip().strip('"') or None
+    return None
+
+
+def news_scoring_enabled() -> bool:
+    """.env 的 NEWS_SCORING=off → 晚上排程不跑新聞評分（B13 是每晚 LLM 用量最大的一步；新聞模式 shadow 時不影響選股）。
+    新聞模式 shadow 時 D-Plan 本來就不引用新聞，關閉只是不再累積新聞分數（之後評估新聞改 on 會少資料）；
+    要評分時手動執行 python news_scoring.py。預設開啟（A 10/31：先跑到 11/6，評估後再決定是否關閉）。"""
+    return (_env("NEWS_SCORING") or "on").lower() not in ("off", "0", "false", "no")
 
 
 def _log(fh, text: str) -> None:
@@ -73,6 +95,9 @@ def main(argv: list[str] | None = None, python: str | None = None, budget: float
     steps = COLLECT[args.phase]
     if args.dry_run:
         for s, t in steps:
+            if s[0] == "news_scoring.py" and not news_scoring_enabled():
+                print("news_scoring.py 略過（NEWS_SCORING=off）")
+                continue
             print(" ".join(s), t or "（剩餘時間）")
         print(f"run_all.py --phase {args.phase}；backup.py；notify.py run --phase {args.phase}")
         return 0
@@ -81,6 +106,14 @@ def main(argv: list[str] | None = None, python: str | None = None, budget: float
     problems: list[str] = []
     with open(ROOT / "logs" / "daily.log", "a", encoding="utf-8") as fh:
         _log(fh, f"===== {datetime.now():%Y-%m-%d %H:%M:%S} daily {args.phase}（收集上限 {int(budget)} 秒）")
+        if NET_WAIT_SEC > 0:                    # 等網路的時間不算進收集上限
+            import netwait
+            ok, waited = netwait.wait(NET_WAIT_SEC, NET_WAIT_INTERVAL, log=lambda t: _log(fh, f"--- {datetime.now():%H:%M:%S} {t}"))
+            if not ok:
+                problems.append(f"等網路 {NET_WAIT_SEC} 秒仍連不上（DNS 失敗），照常繼續")
+                _log(fh, f"--- 等網路 {NET_WAIT_SEC} 秒仍連不上，照常繼續")
+            elif waited:
+                _log(fh, f"--- {datetime.now():%H:%M:%S} 網路已連上（等了 {waited:.0f} 秒）")
         start = time.time()
         for script, limit in steps:
             left = budget - (time.time() - start)
@@ -89,6 +122,9 @@ def main(argv: list[str] | None = None, python: str | None = None, budget: float
                 _log(fh, f"--- 略過 {script[0]}：收集時間剩 {left:.0f} 秒")
                 continue
             extra = []
+            if script[0] == "news_scoring.py" and not news_scoring_enabled():
+                _log(fh, "--- 略過 news_scoring.py：.env 設定 NEWS_SCORING=off（要評分時手動執行 python news_scoring.py）")
+                continue
             if script[0] == "news_scoring.py":
                 limit = left
                 extra = ["--max-sec", str(int(max(0, left - 60)))]   # 留 60 秒寫檔

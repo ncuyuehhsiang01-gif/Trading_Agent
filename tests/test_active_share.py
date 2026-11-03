@@ -91,3 +91,30 @@ def test_check_numbers_item8(tmp_path, monkeypatch):
             cw.writerow(["00999A", i, c, "", round(x, 6), "2026-09-30"])
     errs = check_numbers(full, state, prev_close)
     assert any("Active Share" in e and "00999A" in e for e in errs)
+
+
+def test_empty_file_does_not_hide_older_data(tmp_path, monkeypatch):
+    """Q-1030-02：10/25 網路斷線寫出只有表頭的檔案 → 要跳過，改用 10/21 的資料。"""
+    monkeypatch.setattr(config, "ETF_HOLDINGS_DIR", str(tmp_path))
+    with open(tmp_path / "2026-10-21.csv", "w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(asx.HOLDING_COLUMNS)
+        w.writerow(["00981A", 1, "2330", "台積電", 0.0997, "2026-10-20"])
+    (tmp_path / "2026-10-25.csv").write_text(",".join(asx.HOLDING_COLUMNS) + "\n", encoding="utf-8")
+    assert asx._latest_file().name == "2026-10-21.csv"
+    assert asx.load_holdings() == {"00981A": {"2330": 0.0997}}
+
+
+def test_update_all_failed_keeps_old_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "ETF_HOLDINGS_DIR", str(tmp_path))
+    monkeypatch.setattr(asx, "load_etf_list", lambda: [{"code": "00981A", "name": "x"}])
+    monkeypatch.setattr(asx, "name_to_code", lambda: {})
+
+    def boom(code):
+        raise RuntimeError("Failed to resolve 'www.moneydj.com'")
+    monkeypatch.setattr(asx, "fetch_etf", boom)
+    from datetime import date
+    res = asx.update(date(2026, 10, 25))
+    assert res["ok"] is False and res["n_etf"] == 0
+    assert not list(tmp_path.glob("2026-10-25*"))                   # 不寫空檔
+    assert any("不寫新檔" in n for n in res["notes"])

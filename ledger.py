@@ -76,14 +76,14 @@ def _gen_key(dp: dict) -> datetime:
 
 def find_datapack(trade_date: date, notes: list[str] | None = None) -> Path:
     """找 trade_date 的 DataPack（A-N39）：先找 config.DATAPACK_PATTERN；沒有就找同一個資料夾裡官方原始檔名
-    DataPack_<編號>_<日期>.json（不分大小寫、可含「 (1)」），讀檔確認 doc_type == "DataPack" 且 trade_date 相符，
+    DataPack_<編號>_<日期>.json（不分大小寫、可含瀏覽器重複下載加的「 (1)」；datapack_<日期>.old.json 等其他檔名不算），讀檔確認 doc_type == "DataPack" 且 trade_date 相符，
     多個時取 generated_at 最新的。都沒有時回傳 config.DATAPACK_PATTERN 的路徑（不存在）。"""
     notes = notes if notes is not None else []
     p = datapack_path(trade_date)
     if p.exists():
         return p
     td = _d(trade_date).isoformat()
-    pat = re.compile(rf"^datapack_.*{re.escape(td)}.*\.json$", re.I)
+    pat = re.compile(rf"^datapack_[^_\s]+_{re.escape(td)}(\s*\(\d+\))?\.json$", re.I)   # B-N35：只認官方檔名（含「 (1)」），datapack_<日期>.old.json 等不算
     cands = []
     for q in sorted(p.parent.glob("*.json")) if p.parent.exists() else []:
         if q == p or not pat.match(q.name):
