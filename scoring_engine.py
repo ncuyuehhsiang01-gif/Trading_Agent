@@ -242,6 +242,11 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
     kept_roles = {c: (positions.get(c) or {}).get("role", "main") for c in plan.keep}
     total_max = P.strategy["holdings"]["total_max"]
 
+    pend = ex.pending_exits(positions, plan.keep, P) if holdings else {}
+    if pend and weekly_run:
+        notes.append("出場計數已開始累計的續抱股，今天不加碼（可以減碼；v3.2.5）："
+                     + "；".join(f"{c}（{w}）" for c, w in pend.items() if c not in plan.trims))
+
     def fixed_w(pl) -> dict[str, float]:
         """減碼目標＋停損暫停而續抱的股票（權重固定在目前，不加碼，策略組 10/31）。"""
         out = {c: tw for c, (tw, _) in pl.trims.items()}
@@ -265,7 +270,7 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
             a = al.allocate(scores, state, prev_close, P, keep=plan.keep if holdings else None,
                             exclude=set(plan.sells) | veto, etf_holdings=etf_holdings, industries=industries,
                             kept_roles=kept_roles, trim_to=fixed_w(plan),
-                            weekly=weekly_run, best=best_prev, max_total=10 ** 6, cooldown=cool_set)
+                            weekly=weekly_run, best=best_prev, max_total=10 ** 6, cooldown=cool_set, no_add=set(pend))
         except al.InsufficientCandidates as e:
             raise _unavailable(f"配置失敗：{e}")
         over = len(a.shares) - total_max
@@ -278,7 +283,7 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
             a = al.allocate(scores, state, prev_close, P, keep=plan.keep, exclude=set(plan.sells) | veto,
                             etf_holdings=etf_holdings, industries=industries, kept_roles=kept_roles,
                             trim_to=fixed_w(plan), weekly=weekly_run, best=best_prev,
-                            cooldown=cool_set)
+                            cooldown=cool_set, no_add=set(pend))
             break
         c = demoted_kept[0]
         plan.sells[c] = f"持股會超過 {total_max} 檔：賣出降碼子產業中分數最低的 {c}（T12）"
@@ -306,7 +311,7 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
             b = al.allocate(scores, state, prev_close, P, keep=plan.keep, exclude=set(plan.sells) | veto | swap_out,
                             etf_holdings=etf_holdings, industries=industries, kept_roles=kept_roles,
                             trim_to=fixed_w(plan), weekly=weekly_run, best=best_prev,
-                            max_total=10 ** 6, cooldown=cool_set)
+                            max_total=10 ** 6, cooldown=cool_set, no_add=set(pend))
             if len(b.shares) > total_max:
                 plan.sells[k_c], plan.kinds[k_c] = "每週調整：第 5 名以後換股（C5）", "c5"
                 plan.keep.discard(k_c)
@@ -395,7 +400,7 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
     roles_txt = {"main": "主力子產業持股", "best": "全池最佳", "main+best": "主力子產業持股兼全池最佳",
                  "fill": "遞補其他子產業的名額"}
     tier_txt = {"A": "A 層（通過買進門檻與籌碼條件）", "B": "B 層（技術面 ≥ 30 的放寬條件）", "C": "C 層（全池遞補）",
-                "D": "最後補足層（A／B／C 層不足 20 檔時，暫定）"}
+                "D": f"最後補足層（A／B／C 層不足 {P.strategy['holdings']['total_min']} 檔時，暫定）"}
 
     def role_line(c: str) -> str:
         role = a.roles.get(c, "main")
