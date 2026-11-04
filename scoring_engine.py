@@ -450,8 +450,10 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
         warn = "；".join(f"{c} {w}" for c, w in plan.warnings.items())
         inferences.append({"inf_id": iid, "premise_refs": market_refs,
                            "logic": ("續抱規則：未觸發停損（買進價 × 92% 與買進價 − 2.5 × ATR 取高者，再與移動停損取高者）、"
-                                     f"籌碼分數連續 {P.strategy['exits'].get('chips_exit_days') or 1} 日 < −20、連續 2 日跌破 MA20（A、B 層持股）"
-                                     + ("、AIMomentumScore 連續 2 日 < 50（C、D 層持股）" if P.strategy["exits"].get("ai_exit") else "")
+                                     f"籌碼分數連續 {P.strategy['exits'].get('chips_exit_days') or 1} 日 < −20、"
+                                     f"連續 {P.strategy['exits']['ma20_break_days']} 日跌破 MA20（{'、'.join(P.strategy['exits'].get('ma20_break_tiers') or ['所有'])} 層持股）"
+                                     + ((lambda AE: f"、AIMomentumScore 連續 {AE['days']} 日 < {AE['min']:g}（{'、'.join(AE.get('tiers') or [])} 層持股）")(P.strategy["exits"]["ai_exit"])
+                                        if P.strategy["exits"].get("ai_exit") else "")
                                      + ("、持有 20 日到期" if P.strategy["exits"].get("max_hold_days") else "")
                                      + "、MOPS 重大負面與個股上限，"
                                      "且每週調整權重差距未達 0.5 個百分點的持股維持不動，以避免不必要的交易成本（選股設計 B8、B9）"

@@ -96,3 +96,53 @@ def test_wait_for_network_then_collect(tmp_path, monkeypatch):
     lines = (tmp_path / "order.txt").read_text().splitlines()
     assert lines[0].startswith("collect_daily.py")                  # 等不到也照常收集
     assert any("等網路 30 秒仍連不上" in ln for ln in lines)          # 列入收集問題通知
+
+
+def _history(root, rows):
+    (root / "logs").mkdir(exist_ok=True)
+    head = "run_at,phase,trade_date,code_version,kind,n_orders,n_errors,file,exit_code\n"
+    (root / "logs" / "run_history.csv").write_text(head + "".join(r + "\n" for r in rows), encoding="utf-8")
+
+
+def test_morning_rescue_skips_when_evening_ok(tmp_path, monkeypatch):
+    """v3.2.6 清晨補救模式：T 日晚上版已通過檢查 → 不收集、不跑 run_all，只發「略過」通知。"""
+    from datetime import date
+    import trade_calendar
+    for n in ("collect_daily.py", "run_all.py", "backup.py", "notify.py"):
+        _fake(tmp_path, n, "")
+    (tmp_path / "output").mkdir()
+    (tmp_path / "output" / "D-Plan_TEAM_1_2026-11-04.json").write_text("{}", encoding="utf-8")
+    _history(tmp_path, ["2026-11-03T22:05:00+08:00,evening,2026-11-04,git:abc,llm,10,0,output/D-Plan_TEAM_1_2026-11-04.json,0"])
+    monkeypatch.setattr(trade_calendar, "next_trade_date", lambda now: date(2026, 11, 4))
+    monkeypatch.delenv("MORNING_MODE", raising=False)
+    m = _load(tmp_path)
+    assert m.main(["morning"], python=sys.executable, budget=60) == 0
+    lines = (tmp_path / "order.txt").read_text().splitlines()
+    assert [ln.split()[0] for ln in lines] == ["notify.py"] and "清晨略過" in lines[0]
+
+
+def test_morning_rescue_full_run_when_evening_missing_or_bad(tmp_path, monkeypatch):
+    """晚上版沒有、保底版（結束代碼 2）、有錯誤或檔案不見 → 完整重跑，通知寫「08:55 前上傳」；MORNING_MODE=full 每天重算。"""
+    from datetime import date
+    import trade_calendar
+    for n in ("collect_daily.py", "run_all.py", "backup.py", "notify.py"):
+        _fake(tmp_path, n, "")
+    monkeypatch.setattr(trade_calendar, "next_trade_date", lambda now: date(2026, 11, 4))
+    monkeypatch.delenv("MORNING_MODE", raising=False)
+    m = _load(tmp_path)
+    m.COLLECT = {"morning": [(["collect_daily.py"], 5)]}
+    m.MIN_STEP_SEC = 0
+    for row in (None, "x,evening,2026-11-04,git:abc,fallback,10,0,output/a.json,2",
+                "x,evening,2026-11-04,git:abc,llm,10,0,output/missing.json,0"):
+        _history(tmp_path, [row] if row else [])
+        (tmp_path / "order.txt").unlink(missing_ok=True)
+        m.main(["morning"], python=sys.executable, budget=60)
+        lines = (tmp_path / "order.txt").read_text().splitlines()
+        assert lines[0].startswith("collect_daily.py") and any("08:55" in ln for ln in lines)
+    (tmp_path / "output").mkdir()
+    (tmp_path / "output" / "ok.json").write_text("{}", encoding="utf-8")
+    _history(tmp_path, ["x,evening,2026-11-04,git:abc,llm,10,0,output/ok.json,0"])
+    monkeypatch.setenv("MORNING_MODE", "full")
+    (tmp_path / "order.txt").unlink()
+    m.main(["morning"], python=sys.executable, budget=60)
+    assert (tmp_path / "order.txt").read_text().startswith("collect_daily.py")
