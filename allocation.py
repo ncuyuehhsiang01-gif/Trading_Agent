@@ -440,6 +440,15 @@ def allocate(scores: dict, state: dict, prev_close: dict[str, float], P=None, *,
         notes.append(f"剩餘預算分給 AIMomentumScore 前 {W['leftover_top_n']} 檔（B6 註 2）"
                      + (f"；仍有 {left:.2%} 無法分配" if left > 1e-4 else ""))
 
+    # 每週調整：續抱股權重變動不到 adjust_min 不會下單 → 以目前權重計算子產業上限（v3.2.6；重播 T = 11/02 時
+    # IC 設計以目標 9.5% 計算、實際仍是 9.7% → 投影 25.1% 超過本隊上限、改交保底版）
+    if weekly:
+        for c in keep:
+            if c not in trim_to and c in target and abs(target[c] - cur_w[c]) < float(W["adjust_min"]):
+                target[c] = cur_w[c]
+                if c in movable:                            # 子產業上限也不再小幅調整它（調了也不會下單）
+                    movable.remove(c)
+
     # ---- 7. 子產業 ≤ 25%（以實際所屬子產業計，含續抱股；留 0.5 個百分點給整張進位與價格變動）----
     capi = float(W["industry_cap"]) - float(W.get("industry_cap_margin", 0.005))
 

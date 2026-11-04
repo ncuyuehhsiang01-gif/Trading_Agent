@@ -2,6 +2,9 @@
 
     晚上：收集（官方價量 → 籌碼 → 市場層 → 除權息 → 新聞收集 → 新聞評分）→ run_all evening → 備份 → 通知
     清晨：收集（官方價量 → 籌碼 → 市場層 → 新聞收集；不跑新聞評分）→ run_all morning → 備份 → 通知
+    清晨補救模式（v3.2.6，A 11/4 建議；預設）：T 日的 D-Plan 昨晚已產出且通過檢查（logs/run_history.csv 最後一列
+    是 T 日晚上版、結束代碼 0、錯誤 0、檔案存在）→ 不收集、不重算，只發「略過」通知；否則照上面完整重跑，
+    通知寫明「請在 08:55 前上傳」。.env 設 MORNING_MODE=full 可改回每天清晨都重算。
 
 - 收集部分總時間上限 config.DAILY_COLLECT_BUDGET_SEC（晚上 20 分鐘、清晨 10 分鐘）；每一步另有自己的上限，
   超時就結束那一步、繼續下一步；新聞評分拿收集剩餘的時間當 --max-sec（時間到就停止送 LLM、寫出已評的）。
@@ -18,6 +21,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import os
 import subprocess
 import sys
@@ -54,6 +58,32 @@ def _env(key: str) -> str | None:
             if line.strip().startswith(key + "="):
                 return line.split("=", 1)[1].strip().strip('"') or None
     return None
+
+
+def evening_ok(t) -> dict | None:
+    """T 日的 D-Plan 昨晚已產出且通過檢查 → 回傳那一列 run_history；否則 None（清晨要完整重跑）。
+    看 run_history 中交易日 = T 的最後一列：晚上版、結束代碼 0（不是保底版）、錯誤 0、檔案存在。"""
+    import config
+    p = ROOT / config.RUN_HISTORY_PATH
+    if not p.exists():
+        return None
+    try:
+        with open(p, encoding="utf-8-sig", newline="") as f:
+            rows = [r for r in csv.DictReader(f) if r.get("trade_date") == t.isoformat()]
+    except (OSError, csv.Error):
+        return None
+    if not rows:
+        return None
+    r = rows[-1]
+    if r.get("phase") != "evening" or str(r.get("exit_code")) != "0" or str(r.get("n_errors")) != "0":
+        return None
+    if not r.get("file") or not (ROOT / r["file"]).exists():
+        return None
+    return r
+
+
+def morning_mode() -> str:
+    return (_env("MORNING_MODE") or "rescue").lower()
 
 
 def news_scoring_enabled() -> bool:
@@ -104,8 +134,25 @@ def main(argv: list[str] | None = None, python: str | None = None, budget: float
 
     (ROOT / "logs").mkdir(exist_ok=True)
     problems: list[str] = []
+    rescue = args.phase == "morning" and morning_mode() != "full"
+    if rescue:
+        import trade_calendar as tc
+        t = tc.next_trade_date(tc.now_taipei())
+        r = evening_ok(t)
+        if r:
+            with open(ROOT / "logs" / "daily.log", "a", encoding="utf-8") as fh:
+                _log(fh, f"===== {datetime.now():%Y-%m-%d %H:%M:%S} daily morning 略過（補救模式）：T = {t}，"
+                         f"昨晚 {r.get('run_at')} 的 D-Plan 已通過檢查（{r.get('code_version')}、{r.get('kind')}、委託 {r.get('n_orders')} 筆、錯誤 0）")
+                run_step(fh, ["notify.py", "text",
+                              f"[Trading_Agent morning] ⏭ 清晨略過（補救模式）：T = {t} 的 D-Plan 昨晚 {r.get('run_at', '')[11:16]} 已產出並通過檢查"
+                              f"（{r.get('code_version')}、{r.get('kind')}、委託 {r.get('n_orders')} 筆、錯誤 0），不重算。請確認已上傳（08:55 截止）"],
+                         NOTIFY_TIMEOUT, python)
+            return 0
     with open(ROOT / "logs" / "daily.log", "a", encoding="utf-8") as fh:
         _log(fh, f"===== {datetime.now():%Y-%m-%d %H:%M:%S} daily {args.phase}（收集上限 {int(budget)} 秒）")
+        if rescue:
+            _log(fh, f"--- 清晨補救模式：昨晚沒有 T 日通過檢查的 D-Plan → 完整重跑")
+            problems.append("清晨補救：昨晚沒有通過檢查的 D-Plan，已完整重跑，請在 08:55 前審核並上傳")
         if NET_WAIT_SEC > 0:                    # 等網路的時間不算進收集上限
             import netwait
             ok, waited = netwait.wait(NET_WAIT_SEC, NET_WAIT_INTERVAL, log=lambda t: _log(fh, f"--- {datetime.now():%H:%M:%S} {t}"))

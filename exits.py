@@ -10,7 +10,7 @@
    虧損超過買進成本 15% 一律賣出（硬底線）。只暫停停損，籌碼、MOPS、每週換股照常。
 3. 籌碼分數連續 `exits.chips_exit_days`（2）個交易日 < −20 → SELL_ALL，即第 3 個交易日賣出（U10；策略組 10/31）。
 4. 連續 2 日收盤跌破 MA20 → SELL_ALL（W3；只適用買進時為 A、B 層的持股，`exits.ma20_break_tiers`，策略組 10/27）。
-4b. C、D 層持股 AIMomentumScore 連續 2 日 < 50 → SELL_ALL（`exits.ai_exit`，策略組 10/31）。
+4b. C、D 層持股 AIMomentumScore 連續 `exits.ai_exit.days` 日（11/3 起 3 日）< 50 → SELL_ALL（`exits.ai_exit`，策略組 10/31、11/3）。
 5. 持有滿 N 個交易日（`exits.max_hold_days`；W4 策略組不採用 → null 不檢查）：仍是主力子產業前 4 名或全池最佳 → 重新計時；否則 SELL_ALL。
 6. MOPS 重大負面 → SELL_ALL。
 7. 個股漲價超過上限（10%）且已連續 `weights.overweight_trim_days`（3）個交易日 → TRIM 回上限（C9；策略組 10/28 ③(c)）。
