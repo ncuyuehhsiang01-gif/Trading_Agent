@@ -463,3 +463,14 @@ def test_mops_text_ignores_template_and_empty_fields():
             "summary": "1.異動情形（請輸入「辭職」或「解任」）:解任 2.其他應敘明事項:無"}
     hit = sc.mops_negative([tpl, indep, real], date(2026, 10, 28), 5, kw, {"3037", "2327", "2303"})
     assert set(hit) == {"2303"} and "解任" in hit["2303"]
+
+
+def test_regime_force_risk_off_by_ma20_gap():
+    """v3.2.7：加權指數距月線 < force_risk_off_ma20_gap 時直接判定 risk_off（11/6 距月線 −13.9%、美股反彈 → 原本 neutral）。"""
+    import copy
+    m = {"taiex_ma20_gap": -0.139, "taiex_vol_pct_252": 0.2, "nasdaq_ret_1d": 0.02, "sox_ret_1d": 0.042}
+    assert sc.score_regime(m, P)["label"] != "risk_off"
+    P2 = copy.deepcopy(P)
+    P2.strategy["regime"]["force_risk_off_ma20_gap"] = -0.08
+    r = sc.score_regime(m, P2)
+    assert r["label"] == "risk_off" and "直接判定 risk_off" in r["notes"][0]

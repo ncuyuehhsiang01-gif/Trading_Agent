@@ -250,12 +250,12 @@ def test_ai_exit_for_c_d_tiers_when_enabled():
 
 
 def test_cooldown_window_and_log():
-    """出場後 3 個交易日內在冷卻期；每週換股（c5）不列入。"""
+    """出場後 3 個交易日內在冷卻期；v3.2.7 起每週換股（c5）、MA20、降碼出場也列入（策略組 11/9）；其他原因（例：best）不列入。"""
     log = {"X": {"date": "2026-10-30", "type": "chips"}, "Y": {"date": "2026-10-30", "type": "c5"},
-           "Z": {"date": "2026-10-27", "type": "stop"}}
+           "W": {"date": "2026-10-30", "type": "best"}, "Z": {"date": "2026-10-27", "type": "stop"}}
     cd = ex.cooldown_codes(log, date(2026, 11, 2), P)
-    assert set(cd) == {"X"}                                   # Z：10/27 → 11/2 已 4 個交易日
-    assert set(ex.cooldown_codes(log, date(2026, 11, 4), P)) == {"X"}
+    assert set(cd) == {"X", "Y"}                              # Z：10/27 → 11/2 已 4 個交易日
+    assert set(ex.cooldown_codes(log, date(2026, 11, 4), P)) == {"X", "Y"}
     assert ex.cooldown_codes(log, date(2026, 11, 5), P) == {}
     plan = ex.ExitPlan(sells={"Q": "停損"}, kinds={"Q": "stop"})
     out = ex.update_exits_log(log, plan, date(2026, 11, 2))
@@ -297,3 +297,34 @@ def test_pending_exits_counts_started():
     out = ex.pending_exits(pos, set(pos), P)
     assert set(out) == {"B1", "C2", "X"}                       # C 層不適用 MA20 出場
     assert "MA20" in out["B1"] and "AIMomentumScore" in out["C2"] and "籌碼" in out["X"]
+
+
+def test_ma20_pause_when_market_mostly_down():
+    """v3.2.7：103 檔中下跌比例 > ma20_pause_down_ratio 時暫停 MA20 出場，跌破天數照常累計。"""
+    import copy
+    P2 = copy.deepcopy(P)
+    P2.strategy["exits"]["ma20_pause_down_ratio"] = 0.75
+    rows = [st(f"S{i}", "S1", 60) for i in range(4)] + [st("B1", "S1", 60)]
+    for r in rows:
+        r["raw"]["chg_1d"] = -0.02                             # 全部下跌 → 100% > 75%
+    scores = scores_of(rows, {"S1": 1})
+    pos = {"B1": {"stop": 1.0, "tier": "B", "below_ma20_days": 2}}
+    plan = ex.daily_exits(pos, scores, _state({"B1": 1000}), {"B1": 100.0}, P2, mops={})
+    assert "B1" not in plan.sells and any("暫停 MA20 出場" in n for n in plan.notes)
+    plan = ex.daily_exits(pos, scores, _state({"B1": 1000}), {"B1": 100.0}, P, mops={})   # 參數關閉 → 照常出場
+    assert plan.kinds.get("B1") == "ma20"
+
+
+def test_weekly_demote_small_position_sold():
+    """v3.2.7（策略組 11/9 五-1 (b)）：子產業降碼後 < 2% 直接出清；出清後少於本隊下限時仍只減碼。"""
+    import copy
+    P2 = copy.deepcopy(P)
+    P2.strategy["holdings"]["total_min"] = 2
+    imap = {c: {"sub_industry": s} for c, s in (("A", "S1"), ("C", "S9"), ("D", "S9"))}
+    scores = scores_of([st("A", "S1", 90), st("C", "S9", 50), st("D", "S9", 50)], {"S1": 1, "S9": 8})
+    h = {"A": 1000, "C": 1000, "D": 300000}                      # C 約 0.01%、D 約 3%（× 0.5 → 1.5%）
+    pos = {c: {"last_close": 100.0} for c in h}
+    plan = ex.ExitPlan(keep=set(h))
+    ex.weekly_adjust(plan, pos, scores, _state(h), {}, P2, ["S1"], imap)
+    assert plan.kinds.get("C") == "demote" and "直接出清" in plan.sells["C"]
+    assert "D" in plan.trims and "D" not in plan.sells               # 再賣會少於下限 2 檔 → 只減碼
