@@ -566,6 +566,34 @@ def allocate(scores: dict, state: dict, prev_close: dict[str, float], P=None, *,
         if len(keep) + len(new) < goal:
             notes.append(f"子產業上限處理後只有 {len(keep) + len(new)} 檔，其他子產業也沒有可補的股票（本隊下限 {H['total_min']}）")
 
+    # ---- 7c. 現金上限保護（v3.2.8，A 11/9）：補足層只給最低權重後，試算現金可能過高（重播 11/09 達 18.2%）；
+    # 超過 cash.projected_max 的部分依序加給新買進（A／B／C 層優先、再補足層）與每週調整可動的續抱股，
+    # 每檔不超過個股上限、所屬子產業不超過內部上限。方案 E 的 risk_off 目標現金較高時以目標現金為準。
+    pmax = CS.get("projected_max")
+    if pmax is not None:
+        pmax = max(float(pmax), c_t)
+        excess = (1 - sum(target.values())) - pmax
+        if excess > 1e-4:
+            rank = {"A": 0, "B": 1, "C": 2, "D": 3}
+            rcv = sorted([c for c in new] + [c for c in movable if c in keep],
+                         key=lambda c: (c not in new, rank.get(tiers.get(c, "C"), 2), -_ai(st, c), c))
+            given = 0.0
+            for _ in range(20):
+                bs = by_sub()
+                room = {c: min(cap_of(c) - target[c], capi - bs.get(sub_of(c), 0.0)) for c in rcv}
+                open_ = [c for c in rcv if room[c] > 1e-6]
+                if excess - given <= 1e-6 or not open_:
+                    break
+                each = (excess - given) / len(open_)
+                for c in open_:
+                    bs = by_sub()
+                    add = min(each, cap_of(c) - target[c], capi - bs.get(sub_of(c), 0.0))
+                    if add > 0:
+                        target[c] += add
+                        given += add
+            notes.append(f"現金上限保護：試算現金 {excess + pmax:.1%} 超過 {pmax:.0%}，"
+                         f"{given:.1%} 加給新買進與可調整的持股" + ("" if excess - given <= 1e-4 else f"（仍有 {excess - given:.1%} 無處可加）"))
+
     # ---- 8. 預算（可用現金）與 Active Share 預檢 ----
     sells = sum(holdings[c] * prev_close[c] for c in holdings if c not in keep)
     for c, tw in trim_to.items():

@@ -378,3 +378,19 @@ def test_d_tier_ai_min_and_mcap_order(monkeypatch):
     b = al.allocate(s, day1_state(), pc, P3, etf_holdings={})
     d = [c for c, t in b.tiers.items() if t == "D"]
     assert d and set(d) == set(low_first[:len(d)])               # 依市值順序，不看 AI 分數
+
+
+def test_projected_cash_cap():
+    """v3.2.8（A 11/9）：補足層只給最低權重後試算現金過高 → 超過 cash.projected_max 的部分加給新買進。"""
+    import copy
+    s, pc = _d_universe()
+    h = {c: 300000 for c, x in s["stocks"].items() if x["tier"] == "A"}       # 續抱 16 檔各 3%，其餘要由補足層補
+    state = {"as_of": "2026-10-23", "nav": NAV, "cash": NAV - sum(v * 100 for v in h.values()), "holdings": h}
+    P0 = copy.deepcopy(P)
+    P0.strategy["cash"]["projected_max"] = None
+    a0 = al.allocate(s, state, pc, P0, etf_holdings={})
+    assert 1 - sum(a0.weights.values()) > 0.30                               # 不保護：現金約 34.5%
+    a = al.allocate(s, state, pc, P, etf_holdings={})                         # 預設 0.20
+    assert 1 - sum(a.weights.values()) == pytest.approx(0.20, abs=0.005)
+    assert max(a.weights.values()) <= P.strategy["weights"]["stock_cap"]
+    assert any("現金上限保護" in n for n in a.notes)
