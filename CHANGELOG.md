@@ -126,3 +126,19 @@ A 11/4 交給 B 的事項（A-N44）第 3、4 項；第 2 項（冷卻期範圍�
 | 續抱推論（`I_keep`）的出場規則文字改讀參數：MA20 天數與適用層級、AI 出場的天數與門檻 | 11/04 的 D-Plan 仍寫「AI 連續 2 日 < 50」，v3.2.5 起是連續 3 日（A 11/4） | B | `scoring_engine.py`、`exits.py`（說明） |
 
 冷卻期加入 MA20、每週換股（`c5`）、子產業降碼（`demote`）出場：程式已支援，只要把 `exits.cooldown.reasons` 改成 `[chips, stop, mops, ai, ma20, c5, demote]`；注意冷卻期只限制 C、D 層買回（`tiers: [C, D]`），11/04 的 2377（C 層）會被擋，11/03 的 8069（B 層買回）不會。等策略組決定（重播比較見 11/5 給策略組的訊息）。
+
+## v3.2.7（2026-11-09，PR `b/v3.2.7`，B-N39）
+
+A 11/9 交辦（已確定的 1–4 項）與策略組待回覆項目的參數開關（5–10 項，預設關閉，回覆後只改 `params/strategy.yaml`）。不改介面；不需要 `pip install`。
+
+| 改動 | 原因 | 決定 | 檔案 |
+| --- | --- | --- | --- |
+| 每週換股續抱（`keep_better_than_fill`）跳過出場倒數中的持股；出場倒數的判斷改看全部持股，續抱回來的股票也套用不加碼 | 11/09：3231（C 層、AI 連續 2 日 < 50）本來要 C5 賣出，因補足層 6515 分數較低改成續抱，又被加碼到 8.46%；2454 同樣被續抱 | B（程式錯誤，P1） | `scoring_engine.py` |
+| 每週子產業降碼後部位 < 2%（`weights.min_new_position`）直接出清；出清後少於本隊下限時仍只減碼 | 11/02 的 3044 減到 1.54%、8046 減到 1.42% | 策略組 11/9 五-1 (b) | `exits.py` |
+| 冷卻期出場原因加 `ma20`、`c5`、`demote`（重播的方案 F） | 2377、3533、2379、3034、6415 MA20 出場隔天買回；8069 降碼出清隔天買回 | 策略組 11/9 五-3 (a) | `params/strategy.yaml` |
+| 最後補足層只給最低名額權重（`tiers.D.floor_weight: true`），不分剩餘預算、子產業上限後補入的也一樣 | 11/05 的 2454 9.23%、2404 8.30%；11/06 的 5289 7.32% 都是 AI 35–42 分的補足層 | 策略組 11/9 | `allocation.py`、`params/strategy.yaml` |
+| 參數開關（預設關閉）：`cash.risk_off_target`（方案 E 的現金）、`exits.ma20_pause_down_ratio`（下跌個股比例 > 門檻時暫停 MA20 出場、天數照常累計）、`tiers.D.ai_min`（補足層分數下限）、`tiers.D.order: mcap`（補足層依官方標的池順序補大型權值股）、`regime.force_risk_off_ma20_gap`（距月線低於門檻直接判定 risk_off） | 策略組 11/9 待回覆的 5–10 項；回覆後只改參數、不用改程式 | 待策略組 | `allocation.py`、`exits.py`、`scoring.py`、`params/strategy.yaml` |
+
+方案 E 的 AI 門檻是 `exits.ai_exit.min: 45`；連 B 層也擋冷卻期是 `exits.cooldown.tiers: [B, C, D]`；本隊下限 20 檔是 `holdings.total_min: 20`。
+
+測試 +6（`test_exits` 3、`test_allocation` 2、`test_scoring` 1）。重播 10/27–11/03（`llm.mode: off`）全部 scoring 通過、0 錯誤。

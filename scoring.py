@@ -372,6 +372,10 @@ def score_regime(market: dict, P: Params) -> dict:
     else:
         label = "neutral"
     notes = []
+    gap, fr = _num(market.get("taiex_ma20_gap")), rg.get("force_risk_off_ma20_gap")   # v3.2.7（空白＝關閉）
+    if fr is not None and gap is not None and gap < float(fr) and label != "risk_off":
+        notes.append(f"加權指數距月線 {gap:.1%} < {float(fr):.0%}：直接判定 risk_off（原分數 {score}）")
+        label = "risk_off"
     return {"label": label, "score": _r(score, 1), "parts": parts, "us_ret_1d": _r(us, 4),
             "taiex_ret_5d": _num(market.get("taiex_ret_5d")), "taiex_ret_20d": _num(market.get("taiex_ret_20d")),
             "notes": notes}

@@ -242,10 +242,10 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
     kept_roles = {c: (positions.get(c) or {}).get("role", "main") for c in plan.keep}
     total_max = P.strategy["holdings"]["total_max"]
 
-    pend = ex.pending_exits(positions, plan.keep, P) if holdings else {}
+    pend = ex.pending_exits(positions, set(holdings), P) if holdings else {}   # 含今天要賣的（換股續抱時也要套用，v3.2.7）
     if pend and weekly_run:
         notes.append("出場計數已開始累計的續抱股，今天不加碼（可以減碼；v3.2.5）："
-                     + "；".join(f"{c}（{w}）" for c, w in pend.items() if c not in plan.trims))
+                     + "；".join(f"{c}（{w}）" for c, w in pend.items() if c not in plan.trims and c in plan.keep))
 
     def fixed_w(pl) -> dict[str, float]:
         """減碼目標＋停損暫停而續抱的股票（權重固定在目前，不加碼，策略組 10/31）。"""
@@ -295,7 +295,7 @@ def build(run, *, scores: dict | None = None, P=None, etf_holdings: dict | None 
     if weekly_run and holdings and P.strategy["weights"].get("keep_better_than_fill"):
         swap_out: set[str] = set()
         for _ in range(10):
-            c5 = sorted((c for c, k in plan.kinds.items() if k == "c5" and c in plan.sells),
+            c5 = sorted((c for c, k in plan.kinds.items() if k == "c5" and c in plan.sells and c not in pend),   # 出場倒數中不續抱（v3.2.7，3231）
                         key=lambda c: (-st_ai(scores, c), c))
             fills = [c for c in a.shares if c not in holdings and a.tiers.get(c) in ("C", "D")]
             if not c5 or not fills:

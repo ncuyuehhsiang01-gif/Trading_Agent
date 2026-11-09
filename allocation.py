@@ -135,6 +135,20 @@ def vol_buffer(codes_amt: dict[str, float], scores: dict, P) -> float:
     return tot
 
 
+def mcap_rank() -> dict[str, int]:
+    """官方標的池順序（上市 1–100、上櫃 1–50，各依市值）→ 名次；上市在前。"""
+    import csv
+    p = Path(config.UNIVERSE_PATH)
+    p = p if p.is_absolute() else Path(__file__).resolve().parent / p
+    try:
+        with open(p, encoding="utf-8-sig", newline="") as f:
+            rows = list(csv.DictReader(f))
+    except OSError:
+        return {}
+    rows.sort(key=lambda r: (r.get("market") != "上市", int(r.get("list_order") or 999)))
+    return {r["code"].strip(): i for i, r in enumerate(rows)}
+
+
 def _pool(st: dict, sub: str | None, tiers: tuple, used: set, block: set | None = None) -> list[str]:
     """block：冷卻期中不得由 C 層買回的代號（A、B 層重新符合資格仍可買，策略組 10/31）。"""
     block = block or set()
@@ -275,6 +289,12 @@ def allocate(scores: dict, state: dict, prev_close: dict[str, float], P=None, *,
     steps: list[str] = []
 
     c_t = cash_target(day1, scores.get("taiex_ret_5d"), P)
+    CS = P.strategy["cash"]
+    rg = scores.get("regime")
+    rg = rg.get("label") if isinstance(rg, dict) else rg
+    ro = bool(CS.get("risk_off_target")) and rg == "risk_off" and not day1   # v3.2.7 方案 E：risk_off 時提高目標現金（參數空白＝關閉）
+    if ro:
+        c_t = max(c_t, float(CS["risk_off_target"]))
     inv = 1 - c_t                                           # 可投資預算（占淨值）
     rw = [float(x) for x in W["rank_weights"]]
     inds = main_industries(scores, P, industries)
@@ -359,10 +379,17 @@ def allocate(scores: dict, state: dict, prev_close: dict[str, float], P=None, *,
         if not TD.get("enabled"):
             return []
         cmin = (P.strategy.get("tiers") or {}).get("chips_min")
+        if TD.get("order") == "mcap":                       # v3.2.7：依官方標的池順序（市值）補大型權值股，不看 AI 分數
+            rank = mcap_rank()
+            return sorted((c for c, x in st.items() if c not in used and c not in block_d and not x.get("tier")
+                           and ((x.get("raw") or {}).get("chg_1d") is not None) and x["raw"]["chg_1d"] <= TD["chg_1d_max"]
+                           and c in rank), key=lambda c: (rank[c], c))
+        amin = TD.get("ai_min")                             # v3.2.7：補足層的 AIMomentumScore 下限（空白＝不限）
         return sorted((c for c, x in st.items() if c not in used and c not in block_d and not x.get("tier") and not x.get("eligibility_fails")
                        and (cmin is None or (x.get("chips") or {}).get("score") is None or x["chips"]["score"] >= cmin)
                        and ((x.get("raw") or {}).get("chg_1d") is not None)
-                       and x["raw"]["chg_1d"] <= TD["chg_1d_max"]), key=lambda c: (-_ai(st, c), c))
+                       and x["raw"]["chg_1d"] <= TD["chg_1d_max"]
+                       and (amin is None or _ai(st, c) >= float(amin))), key=lambda c: (-_ai(st, c), c))
     if n_now < H["total_min"] and TD.get("enabled"):
         pool = d_pool()
         for c in pool[:H["total_min"] - n_now]:
@@ -416,7 +443,27 @@ def allocate(scores: dict, state: dict, prev_close: dict[str, float], P=None, *,
         target[c] = min(target[c], cur_w[c])
 
     # ---- 6. 剩餘預算 → 前 5 檔（單檔 ≤ 上限）----
-    movable = [c for c in target if (weekly or c in new) and c not in trim_to and c not in no_add]
+    if TD.get("floor_weight", True):                       # v3.2.7：最後補足層只給最低名額權重，不分剩餘預算（策略組 11/9）
+        for c in new:
+            if tiers.get(c) == "D":
+                target[c] = rw[-1] * inv
+    if ro and not weekly and keep:                          # 方案 E：risk_off 且現金比目標少 2% 以上 → 不新買、續抱股等比例減碼
+        kept_sum = sum(cur_w[c] for c in keep)
+        k = (1 - c_t - sum(target[c] for c in new)) / kept_sum if kept_sum else 1.0
+        if k < 0.98 and len(keep) >= H["total_min"]:
+            for c in list(new):
+                new.remove(c)
+                target.pop(c, None)
+                notes.append(f"risk_off 目標現金 {c_t:.1%}：{c} 今日不買")
+            k = (1 - c_t) / kept_sum
+        if k < 0.98:
+            for c in keep:
+                if c not in trim_to:
+                    trim_to[c] = cur_w[c] * max(0.0, k)
+                    target[c] = trim_to[c]
+            notes.append(f"risk_off 目標現金 {c_t:.1%}：續抱股等比例減碼（× {k:.2f}）")
+    movable = [c for c in target if (weekly or c in new) and c not in trim_to and c not in no_add
+               and not (tiers.get(c) == "D" and TD.get("floor_weight", True))]
 
     m_cap = float(W.get("stock_cap_margin", 0.005))         # 留給整張進位與隔日漲價（個股上限 10%）
 
@@ -511,7 +558,8 @@ def allocate(scores: dict, state: dict, prev_close: dict[str, float], P=None, *,
             tiers[c] = tr
             target[c] = floor_w
             roles[c] = "fill"
-            movable.append(c)
+            if tr != "D" or not TD.get("floor_weight", True):
+                movable.append(c)
             bs[sub_of(c)] = bs.get(sub_of(c), 0.0) + floor_w
             steps.append(f"子產業上限刪除新買進後只剩 {len(keep) + len(new) - 1} 檔（本隊下限 {H['total_min']}）："
                          f"改補 {c}（{sub_of(c)}，{tr} 層，AIMomentumScore {_ai(st, c):.1f}）")

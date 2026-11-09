@@ -97,6 +97,9 @@ tiers:                          # B3 三層遞補（10/22；U2、U13、U14、W6�
   D:                            # 最後補足（A 暫定，待策略組確認）：A／B／C 層合計仍湊不滿 total_min 時才用；
     enabled: true               # 只補到 total_min 檔、不占名額，權重 = 最低名額權重；通過基本資格、當日漲幅 ≤ 7%，依 AIMomentumScore
     chg_1d_max: 0.07            # 關掉（false）時改走保底版
+    floor_weight: true          # v3.2.7（策略組 11/9）：補足層只給最低名額權重（約 3%），不分剩餘預算
+    ai_min: null                # v3.2.7：補足層 AIMomentumScore 下限（例 45；null＝不限；待策略組）
+    order: ai                   # v3.2.7：ai＝依 AIMomentumScore；mcap＝依官方標的池順序補大型權值股（待策略組）
 
 holdings:                       # B5 檔數（A9）
   per_industry: 4               # 6 個主力子產業 × 4 檔
@@ -131,6 +134,7 @@ cash:                           # B7 現金（A9）
   day1_budget_ratio: 0.94       # 首次建倉預算 = min(現金 × 0.94, 現金 − 淨值 × 6%)
   base: 0.03                    # 一般日 = clip(3% × m, 3%, 10%)，m = 1 + k × max(0, −TAIEX 5 日報酬)（T11）
   max: 0.10
+  risk_off_target: null         # v3.2.7 方案 E：risk_off 時目標現金（例 0.175；null＝關閉；待策略組）
   market_multiplier_k: 10
   vol_buffer_rate: 0.00425      # 個股波動緩衝：買進金額 × (1 + max(20 日、5 日日報酬標準差)) × 0.425%（U8）
   floor: 0.03                   # 下單前試算現金（扣手續費與緩衝）< 3% → 刪最後順位新買進（R6）；B14 讀
@@ -150,9 +154,11 @@ exits:                          # B8 停損與出場（A10）
                                 # 停損暫停（策略組 10/31 Q-C）：子產業 > 50% 持股虧損 → 該子產業停損暫停；全部 > 60% → 全部暫停；
                                 #   暫停時觸及停損只在特殊情況賣（移動停損且仍獲利、連續 3 日每日跌 > 3%、當日跌 > 5%）；
                                 #   虧損 > 買進成本 15% 一律賣（硬底線）；只停停損，籌碼、MOPS、每週換股照常；填 null 停用
-  cooldown: {days: 3, reasons: [chips, stop, mops, ai], tiers: [C, D]}   # 冷卻期（策略組 10/31）：因籌碼、停損、MOPS、
+  cooldown: {days: 3, reasons: [chips, stop, mops, ai, ma20, c5, demote], tiers: [C, D]}   # v3.2.7：加 MA20、每週換股、降碼出場（策略組 11/9 五-3 (a)）；tiers 加 B＝連 B 層也擋（待策略組）
+                                # 原規則（策略組 10/31）：因籌碼、停損、MOPS、
                                 #   C／D 層 AI 轉弱出場的股票，出場後 3 個交易日內不得由 C 層（及 D 層，Q-B 待確認、A 建議）買回；
                                 #   每週調整的正常換股、A／B 層重新符合資格、已持有的股票不受限
+  ma20_pause_down_ratio: null   # v3.2.7：103 檔中前一日下跌的比例 > 此值（例 0.75）時暫停 MA20 出場，跌破天數照常累計（null＝關閉；待策略組）
   max_hold_days: null           # W4（策略組 10/23）不採用持有 20 日出場；填數字（例如 20）才啟用：持有滿 N 個交易日，仍是主力前 4 名或全池最佳 → 重新計時，否則出場
 
 news:                           # B10（B13 讀 heat_weights、item_weights）
@@ -171,6 +177,7 @@ regime:                         # B11 F4 市場部分 → risk_on／neutral／ri
   risk_on_min: 50
   risk_off_max: -50
   risk_off_penalty: 10          # risk_off 時風險控管分數全體 −10（B8）
+  force_risk_off_ma20_gap: null # v3.2.7：加權指數距月線低於此值（例 -0.08）直接判定 risk_off（null＝關閉；待策略組）
 
 llm:                            # A6 LLM 敘述與否決（方案 b'；10/21 規格，計畫 A3）
   mode: "single"                # 寫進 D-Plan 的版本：off（不用 LLM，直接走 scoring）／single（一次呼叫）／tools（工具版，尚未實作，暫同 single）

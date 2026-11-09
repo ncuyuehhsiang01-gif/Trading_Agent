@@ -289,6 +289,13 @@ def daily_exits(positions: dict, scores: dict, state: dict, prev_close: dict[str
     AE = X.get("ai_exit") or None
     cdays = int(X.get("chips_exit_days") or 1)
     SP = X.get("stop_pause") or None
+    mpr = X.get("ma20_pause_down_ratio")                     # v3.2.7：市場下跌個股比例 > 門檻時暫停 MA20 出場（空白＝關閉）
+    chg = [(s_.get("raw") or {}).get("chg_1d") for s_ in st.values()]
+    chg = [x for x in chg if x is not None]
+    down = sum(1 for x in chg if x < 0) / len(chg) if chg else 0.0
+    ma20_paused = bool(mpr) and down > float(mpr)
+    if ma20_paused:
+        plan.notes.append(f"市場下跌個股比例 {down:.0%} > {float(mpr):.0%}：今天暫停 MA20 出場（跌破天數照常累計）")
     pnl, paused_subs, pause_all, drops = stop_pause_state(holdings, positions, st, prev_close, d, SP, plan)
     ow_need = int(W.get("overweight_trim_days") or 1)
     for c in sorted(holdings):
@@ -344,7 +351,7 @@ def daily_exits(positions: dict, scores: dict, state: dict, prev_close: dict[str
                               f"連續 {cdays} 日才出場")
         nb = o.get("below_ma20_days") or 0
         mt = X.get("ma20_break_tiers")
-        if nb >= X["ma20_break_days"] and (mt is None or o.get("tier") in mt):
+        if nb >= X["ma20_break_days"] and (mt is None or o.get("tier") in mt) and not ma20_paused:
             plan.sells[c], plan.kinds[c] = f"連續 {nb} 日收盤跌破 MA20（W3；{o.get('tier')} 層持股）", "ma20"
             continue
         if AE and o.get("tier") in AE.get("tiers", ()) and (o.get("ai_low_days") or 0) >= AE["days"]:
@@ -430,7 +437,13 @@ def weekly_adjust(plan: ExitPlan, positions: dict, scores: dict, state: dict, we
                     plan.sells[c], plan.kinds[c] = f"子產業 {sub} 降為 0（每週調整）", "demote"
                 else:
                     w = holdings[c] * (positions.get(c, {}).get("last_close") or 0) / nav
-                    plan.trims[c] = (round(w * factor, 6), f"子產業 {sub} 降碼 50%（每週調整）")
+                    mnp = float(P.strategy["weights"].get("min_new_position") or 0)
+                    left_n = len(holdings) - len(plan.sells)
+                    if mnp and w * factor < mnp and left_n - 1 >= P.strategy["holdings"]["total_min"]:
+                        plan.sells[c], plan.kinds[c] = (f"子產業 {sub} 降碼 50% 後只剩 {w * factor:.2%}，低於 {mnp:.0%}，"
+                                                        f"直接出清（每週調整，策略組 11/9）"), "demote"
+                    else:
+                        plan.trims[c] = (round(w * factor, 6), f"子產業 {sub} 降碼 50%（每週調整）")
         elif sub in selected:
             # 留在前 6 名：分數落到子產業第 5 名以後才換（C5）
             ranked = sorted((d for d, s in st.items() if s["sub_industry"] == sub),

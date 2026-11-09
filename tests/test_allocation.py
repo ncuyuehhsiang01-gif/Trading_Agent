@@ -343,3 +343,38 @@ def test_no_add_caps_kept_weight_on_weekly():
     a1 = al.allocate(s, state, pc, P, etf_holdings={}, weekly=True, no_add={"000", "100"})
     assert a0.shares["000"] > 100000 and a0.shares["100"] > 100000
     assert a1.shares["000"] == 100000 and a1.shares["100"] == 100000
+
+
+def _d_universe():
+    """每個子產業只有前 2 檔是 A 層，其餘無層級但通過基本資格 → 需要最後補足層（D）。"""
+    s, pc = universe(tier=lambda i, j: "A" if j < 2 else None, ai=lambda i, j: 80.0 - 5 * j - i)
+    for c, x in s["stocks"].items():
+        if x["tier"] is None:
+            x["eligibility_fails"] = []
+    return s, pc
+
+
+def test_d_tier_floor_weight_only():
+    """v3.2.7（策略組 11/9）：最後補足層只給最低名額權重，不分剩餘預算。"""
+    s, pc = _d_universe()
+    a = alloc(s, pc)
+    d = [c for c, t in a.tiers.items() if t == "D"]
+    assert d and len(a.shares) >= P.strategy["holdings"]["total_min"]
+    floor = P.strategy["weights"]["rank_weights"][-1]
+    assert all(a.weights[c] <= floor + 0.002 for c in d)
+
+
+def test_d_tier_ai_min_and_mcap_order(monkeypatch):
+    import copy
+    s, pc = _d_universe()
+    P2 = copy.deepcopy(P)
+    P2.strategy["tiers"]["D"]["ai_min"] = 60
+    a = al.allocate(s, day1_state(), pc, P2, etf_holdings={})
+    assert all(s["stocks"][c]["ai_momentum"] >= 60 for c, t in a.tiers.items() if t == "D")
+    P3 = copy.deepcopy(P)
+    P3.strategy["tiers"]["D"]["order"] = "mcap"
+    low_first = sorted((c for c, x in s["stocks"].items() if x["tier"] is None), key=lambda c: s["stocks"][c]["ai_momentum"])
+    monkeypatch.setattr(al, "mcap_rank", lambda: {c: i for i, c in enumerate(low_first)})   # 分數最低的反而市值最大
+    b = al.allocate(s, day1_state(), pc, P3, etf_holdings={})
+    d = [c for c, t in b.tiers.items() if t == "D"]
+    assert d and set(d) == set(low_first[:len(d)])               # 依市值順序，不看 AI 分數
