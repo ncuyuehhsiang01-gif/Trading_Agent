@@ -40,7 +40,8 @@ def backup(dest: Path, root: Path = ROOT) -> dict:
             if not f.is_file() or "__pycache__" in f.parts:
                 continue
             t = dest / f.relative_to(root)
-            if t.exists() and t.stat().st_mtime >= f.stat().st_mtime and t.stat().st_size == f.stat().st_size:
+            # 雲端硬碟的修改時間只到秒（本地有小數）→ 留 2 秒容差，否則每次都重抄全部檔案（Q-1030-03）
+            if t.exists() and t.stat().st_mtime >= f.stat().st_mtime - 2 and t.stat().st_size == f.stat().st_size:
                 skipped += 1
                 continue
             t.parent.mkdir(parents=True, exist_ok=True)

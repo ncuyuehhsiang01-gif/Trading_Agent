@@ -70,3 +70,15 @@ def test_ledger_reads_submissions(tmp_path, monkeypatch):
         w.writerow(["2026-10-20", str(a), "", "fallback", "", "", "generated"])
         w.writerow(["2026-10-20", str(b), "", "llm", "", "", "rejected"])
     assert ledger.load_submitted_orders(date(2026, 10, 20))[0]["ticker"] == "2330"
+
+
+def test_backup_mtime_tolerance(tmp_path):
+    """Q-1030-03：雲端硬碟時間只到秒，目的地比來源早不到 2 秒也算沒變。"""
+    root, dest = tmp_path / "src", tmp_path / "dst"
+    (root / "output").mkdir(parents=True)
+    f = root / "output" / "a.json"
+    f.write_text("x", encoding="utf-8")
+    assert backup.backup(dest, root)["copied"] == 1
+    t = dest / "output" / "a.json"
+    os.utime(t, (f.stat().st_mtime - 1.5, f.stat().st_mtime - 1.5))
+    assert backup.backup(dest, root)["copied"] == 0

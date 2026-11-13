@@ -184,7 +184,12 @@ def main(argv: list[str] | None = None, python: str | None = None, budget: float
         if timed_out or rc is None:
             rc = 1
             problems.append(f"run_all 超過 {RUN_ALL_TIMEOUT} 秒")
-        run_step(fh, ["backup.py"], BACKUP_TIMEOUT, python)
+        brc, _, bto = run_step(fh, ["backup.py"], BACKUP_TIMEOUT, python)
+        if bto or brc not in (0, 2):                # 2 = 沒有設定備份位置（B 備援資料夾）；Q-1030-01：備份失敗另發警告
+            run_step(fh, ["notify.py", "text",
+                          f"[Trading_Agent {args.phase}] ⚠️ 雲端備份失敗（{'超時' if bto else f'結束代碼 {brc}'}）："
+                          "雲端資料夾沒有今晚最新的 D-Plan，請改從正式資料夾 output\\ 取檔上傳，"
+                          "並檢查雲端硬碟的磁碟機代號與 .env 的 BACKUP_DIR"], NOTIFY_TIMEOUT, python)
         if problems:
             run_step(fh, ["notify.py", "text", f"[Trading_Agent {args.phase}] 收集有問題（run_all 照常執行）：" + "；".join(problems)],
                      NOTIFY_TIMEOUT, python)

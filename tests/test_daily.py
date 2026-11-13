@@ -146,3 +146,18 @@ def test_morning_rescue_full_run_when_evening_missing_or_bad(tmp_path, monkeypat
     (tmp_path / "order.txt").unlink()
     m.main(["morning"], python=sys.executable, budget=60)
     assert (tmp_path / "order.txt").read_text().startswith("collect_daily.py")
+
+
+def test_backup_failure_sends_warning(tmp_path):
+    """Q-1030-01：備份失敗（結束代碼 1）時另發警告；沒設定備份位置（2）不警告。"""
+    for n in ("collect_daily.py", "run_all.py", "notify.py"):
+        _fake(tmp_path, n, "")
+    m = _load(tmp_path)
+    m.COLLECT = {"evening": [(["collect_daily.py"], 5)]}
+    m.MIN_STEP_SEC = 0
+    for code, warn in ((1, True), (2, False), (0, False)):
+        _fake(tmp_path, "backup.py", f"sys.exit({code})\n")
+        (tmp_path / "order.txt").unlink(missing_ok=True)
+        m.main(["evening"], python=sys.executable, budget=60)
+        lines = (tmp_path / "order.txt").read_text().splitlines()
+        assert any("雲端備份失敗" in ln for ln in lines) is warn
