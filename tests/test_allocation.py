@@ -4,13 +4,19 @@
 用人工造的分數（不經過 scoring.score_day），每個情境只改需要的欄位。
 可投資預算 I = 1 − 目標現金；第一天 I = 94%。排名權重 4.50／4.05／3.45／3.00% × I；全池最佳 +5% × I（合併上限 10%）。
 """
+import copy
+
 import pytest
 
 import allocation as al
 import derive_orders as dor
 import scoring
 
-P = scoring.load_params()
+P = copy.deepcopy(scoring.load_params())
+# 本檔測試沿用策略組 11/9 以前的參數（11/9 起正式值：本隊下限 20、補足層 AI ≥ 45、risk_off 現金 17.5%；各自另有測試）
+P.strategy["holdings"]["total_min"] = 22
+P.strategy["tiers"]["D"]["ai_min"] = None
+P.strategy["cash"]["risk_off_target"] = None
 NAV = 1_000_000_000.0
 I1 = 0.94
 
@@ -378,3 +384,19 @@ def test_d_tier_ai_min_and_mcap_order(monkeypatch):
     b = al.allocate(s, day1_state(), pc, P3, etf_holdings={})
     d = [c for c, t in b.tiers.items() if t == "D"]
     assert d and set(d) == set(low_first[:len(d)])               # 依市值順序，不看 AI 分數
+
+
+def test_projected_cash_cap():
+    """v3.2.8（A 11/9）：補足層只給最低權重後試算現金過高 → 超過 cash.projected_max 的部分加給新買進。"""
+    import copy
+    s, pc = _d_universe()
+    h = {c: 300000 for c, x in s["stocks"].items() if x["tier"] == "A"}       # 續抱 16 檔各 3%，其餘要由補足層補
+    state = {"as_of": "2026-10-23", "nav": NAV, "cash": NAV - sum(v * 100 for v in h.values()), "holdings": h}
+    P0 = copy.deepcopy(P)
+    P0.strategy["cash"]["projected_max"] = None
+    a0 = al.allocate(s, state, pc, P0, etf_holdings={})
+    assert 1 - sum(a0.weights.values()) > 0.30                               # 不保護：現金約 34.5%
+    a = al.allocate(s, state, pc, P, etf_holdings={})                         # 預設 0.20
+    assert 1 - sum(a.weights.values()) == pytest.approx(0.20, abs=0.005)
+    assert max(a.weights.values()) <= P.strategy["weights"]["stock_cap"]
+    assert any("現金上限保護" in n for n in a.notes)

@@ -290,12 +290,12 @@ def daily_exits(positions: dict, scores: dict, state: dict, prev_close: dict[str
     cdays = int(X.get("chips_exit_days") or 1)
     SP = X.get("stop_pause") or None
     mpr = X.get("ma20_pause_down_ratio")                     # v3.2.7：市場下跌個股比例 > 門檻時暫停 MA20 出場（空白＝關閉）
-    chg = [(s_.get("raw") or {}).get("chg_1d") for s_ in st.values()]
+    chg = [(s_.get("raw") or {}).get("chg_1d") for s_ in st.values() if s_.get("sub_industry")]   # AI 供應鏈 103 檔（策略組 11/9 二-1 (a)）
     chg = [x for x in chg if x is not None]
     down = sum(1 for x in chg if x < 0) / len(chg) if chg else 0.0
     ma20_paused = bool(mpr) and down > float(mpr)
     if ma20_paused:
-        plan.notes.append(f"市場下跌個股比例 {down:.0%} > {float(mpr):.0%}：今天暫停 MA20 出場（跌破天數照常累計）")
+        plan.notes.append(f"AI 供應鏈 103 檔前一日下跌比例 {down:.0%} > {float(mpr):.0%}：今天暫停 MA20 出場，跌破天數歸零重算（策略組 11/9）")
     pnl, paused_subs, pause_all, drops = stop_pause_state(holdings, positions, st, prev_close, d, SP, plan)
     ow_need = int(W.get("overweight_trim_days") or 1)
     for c in sorted(holdings):
@@ -305,6 +305,8 @@ def daily_exits(positions: dict, scores: dict, state: dict, prev_close: dict[str
         s_ = st.get(c) or {}
         chs = (s_.get("chips") or {}).get("score")
         o["chips_low_days"] = (o.get("chips_low_days") or 0) + 1 if (chs is not None and chs < X["chips_exit_max"]) else 0
+        if ma20_paused:
+            o["below_ma20_days"] = 0                         # 暫停期間跌破天數歸零重算（策略組 11/9 二-3）
         ai = s_.get("ai_momentum")
         if AE and o.get("tier") in AE.get("tiers", ()):
             o["ai_low_days"] = (o.get("ai_low_days") or 0) + 1 if (ai is not None and ai < AE["min"]) else 0

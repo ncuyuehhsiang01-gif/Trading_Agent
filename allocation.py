@@ -374,8 +374,9 @@ def allocate(scores: dict, state: dict, prev_close: dict[str, float], P=None, *,
         n_now += 1
     TD = (P.strategy.get("tiers") or {}).get("D") or {}
 
-    def d_pool() -> list[str]:
-        """最後補足層（D，暫定）的候選：沒有層級、通過基本資格、籌碼 ≥ 下限、當日漲幅 ≤ 上限。"""
+    def d_pool(relax_ai: bool = False) -> list[str]:
+        """最後補足層（D，暫定）的候選：沒有層級、通過基本資格、籌碼 ≥ 下限、當日漲幅 ≤ 上限。
+        relax_ai：不套用 ai_min（AI ≥ 45 的候選湊不滿官方下限 20 檔時才用）。"""
         if not TD.get("enabled"):
             return []
         cmin = (P.strategy.get("tiers") or {}).get("chips_min")
@@ -384,7 +385,7 @@ def allocate(scores: dict, state: dict, prev_close: dict[str, float], P=None, *,
             return sorted((c for c, x in st.items() if c not in used and c not in block_d and not x.get("tier")
                            and ((x.get("raw") or {}).get("chg_1d") is not None) and x["raw"]["chg_1d"] <= TD["chg_1d_max"]
                            and c in rank), key=lambda c: (rank[c], c))
-        amin = TD.get("ai_min")                             # v3.2.7：補足層的 AIMomentumScore 下限（空白＝不限）
+        amin = None if relax_ai else TD.get("ai_min")       # v3.2.7：補足層的 AIMomentumScore 下限（空白＝不限）
         return sorted((c for c, x in st.items() if c not in used and c not in block_d and not x.get("tier") and not x.get("eligibility_fails")
                        and (cmin is None or (x.get("chips") or {}).get("score") is None or x["chips"]["score"] >= cmin)
                        and ((x.get("raw") or {}).get("chg_1d") is not None)
@@ -397,6 +398,31 @@ def allocate(scores: dict, state: dict, prev_close: dict[str, float], P=None, *,
             new.append(c)
             tiers[c] = "D"
             steps.append(f"A／B／C 層不足 {H['total_min']} 檔：最後補足層補入 {c}（AIMomentumScore {_ai(st, c):.1f}，暫定）")
+            n_now += 1
+    if n_now < config.MIN_HOLDINGS and TD.get("enabled") and TD.get("ai_min") is not None:
+        # 補足層 AI ≥ 45 的候選湊不滿官方下限 20 檔 → 只為湊到 20 檔放寬分數門檻（官方下限優先；否則整份改交保底版、停損也不會執行）
+        capx = float(W["industry_cap"]) - float(W.get("industry_cap_margin", 0.005))
+        subw: dict = {}
+        for k in keep:
+            sk = (st.get(k) or {}).get("sub_industry") or ""
+            subw[sk] = subw.get(sk, 0.0) + holdings[k] * prev_close[k] / float(state["nav"])
+        for k in new:
+            sk = (st.get(k) or {}).get("sub_industry") or ""
+            subw[sk] = subw.get(sk, 0.0) + rw[-1] * inv
+        relax = []
+        for c in d_pool(relax_ai=True):                     # 優先補還有空間的子產業，避免子產業超限、整份不通過
+            sk = (st.get(c) or {}).get("sub_industry") or ""
+            if subw.get(sk, 0.0) + rw[-1] * inv <= capx:
+                relax.append(c)
+                subw[sk] = subw.get(sk, 0.0) + rw[-1] * inv
+            if len(relax) >= config.MIN_HOLDINGS - n_now:
+                break
+        for c in relax:
+            used.add(c)
+            new.append(c)
+            tiers[c] = "D"
+            steps.append(f"補足層 AI ≥ {TD['ai_min']} 的候選不足官方下限 {config.MIN_HOLDINGS} 檔：放寬分數補入 {c}"
+                         f"（AIMomentumScore {_ai(st, c):.1f}）")
             n_now += 1
     if n_now < config.MIN_HOLDINGS:
         raise InsufficientCandidates(f"三層遞補後只有 {n_now} 檔（含續抱 {len(keep)} 檔），少於官方下限 {config.MIN_HOLDINGS} 檔")
@@ -565,6 +591,34 @@ def allocate(scores: dict, state: dict, prev_close: dict[str, float], P=None, *,
                          f"改補 {c}（{sub_of(c)}，{tr} 層，AIMomentumScore {_ai(st, c):.1f}）")
         if len(keep) + len(new) < goal:
             notes.append(f"子產業上限處理後只有 {len(keep) + len(new)} 檔，其他子產業也沒有可補的股票（本隊下限 {H['total_min']}）")
+
+    # ---- 7c. 現金上限保護（v3.2.8，A 11/9）：補足層只給最低權重後，試算現金可能過高（重播 11/09 達 18.2%）；
+    # 超過 cash.projected_max 的部分依序加給新買進（A／B／C 層優先、再補足層）與每週調整可動的續抱股，
+    # 每檔不超過個股上限、所屬子產業不超過內部上限。方案 E 的 risk_off 目標現金較高時以目標現金為準。
+    pmax = CS.get("projected_max")
+    if pmax is not None:
+        pmax = max(float(pmax), c_t)
+        excess = (1 - sum(target.values())) - pmax
+        if excess > 1e-4:
+            rank = {"A": 0, "B": 1, "C": 2, "D": 3}
+            rcv = sorted([c for c in new] + [c for c in movable if c in keep],
+                         key=lambda c: (c not in new, rank.get(tiers.get(c, "C"), 2), -_ai(st, c), c))
+            given = 0.0
+            for _ in range(20):
+                bs = by_sub()
+                room = {c: min(cap_of(c) - target[c], capi - bs.get(sub_of(c), 0.0)) for c in rcv}
+                open_ = [c for c in rcv if room[c] > 1e-6]
+                if excess - given <= 1e-6 or not open_:
+                    break
+                each = (excess - given) / len(open_)
+                for c in open_:
+                    bs = by_sub()
+                    add = min(each, cap_of(c) - target[c], capi - bs.get(sub_of(c), 0.0))
+                    if add > 0:
+                        target[c] += add
+                        given += add
+            notes.append(f"現金上限保護：試算現金 {excess + pmax:.1%} 超過 {pmax:.0%}，"
+                         f"{given:.1%} 加給新買進與可調整的持股" + ("" if excess - given <= 1e-4 else f"（仍有 {excess - given:.1%} 無處可加）"))
 
     # ---- 8. 預算（可用現金）與 Active Share 預檢 ----
     sells = sum(holdings[c] * prev_close[c] for c in holdings if c not in keep)
