@@ -469,7 +469,10 @@ def test_regime_force_risk_off_by_ma20_gap():
     """v3.2.7：加權指數距月線 < force_risk_off_ma20_gap 時直接判定 risk_off（11/6 距月線 −13.9%、美股反彈 → 原本 neutral）。"""
     import copy
     m = {"taiex_ma20_gap": -0.139, "taiex_vol_pct_252": 0.2, "nasdaq_ret_1d": 0.02, "sox_ret_1d": 0.042}
-    assert sc.score_regime(m, P)["label"] != "risk_off"
+    P_off = copy.deepcopy(P)
+    P_off.strategy["regime"]["force_risk_off_ma20_gap"] = None
+    assert sc.score_regime(m, P_off)["label"] != "risk_off"
+    assert sc.score_regime(m, P)["label"] == "risk_off"        # 策略組 11/9 六 (a)：預設 −8%
     P2 = copy.deepcopy(P)
     P2.strategy["regime"]["force_risk_off_ma20_gap"] = -0.08
     r = sc.score_regime(m, P2)

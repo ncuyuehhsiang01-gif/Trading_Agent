@@ -4,13 +4,19 @@
 用人工造的分數（不經過 scoring.score_day），每個情境只改需要的欄位。
 可投資預算 I = 1 − 目標現金；第一天 I = 94%。排名權重 4.50／4.05／3.45／3.00% × I；全池最佳 +5% × I（合併上限 10%）。
 """
+import copy
+
 import pytest
 
 import allocation as al
 import derive_orders as dor
 import scoring
 
-P = scoring.load_params()
+P = copy.deepcopy(scoring.load_params())
+# 本檔測試沿用策略組 11/9 以前的參數（11/9 起正式值：本隊下限 20、補足層 AI ≥ 45、risk_off 現金 17.5%；各自另有測試）
+P.strategy["holdings"]["total_min"] = 22
+P.strategy["tiers"]["D"]["ai_min"] = None
+P.strategy["cash"]["risk_off_target"] = None
 NAV = 1_000_000_000.0
 I1 = 0.94
 

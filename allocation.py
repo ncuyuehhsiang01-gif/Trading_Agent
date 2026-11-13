@@ -374,8 +374,9 @@ def allocate(scores: dict, state: dict, prev_close: dict[str, float], P=None, *,
         n_now += 1
     TD = (P.strategy.get("tiers") or {}).get("D") or {}
 
-    def d_pool() -> list[str]:
-        """最後補足層（D，暫定）的候選：沒有層級、通過基本資格、籌碼 ≥ 下限、當日漲幅 ≤ 上限。"""
+    def d_pool(relax_ai: bool = False) -> list[str]:
+        """最後補足層（D，暫定）的候選：沒有層級、通過基本資格、籌碼 ≥ 下限、當日漲幅 ≤ 上限。
+        relax_ai：不套用 ai_min（AI ≥ 45 的候選湊不滿官方下限 20 檔時才用）。"""
         if not TD.get("enabled"):
             return []
         cmin = (P.strategy.get("tiers") or {}).get("chips_min")
@@ -384,7 +385,7 @@ def allocate(scores: dict, state: dict, prev_close: dict[str, float], P=None, *,
             return sorted((c for c, x in st.items() if c not in used and c not in block_d and not x.get("tier")
                            and ((x.get("raw") or {}).get("chg_1d") is not None) and x["raw"]["chg_1d"] <= TD["chg_1d_max"]
                            and c in rank), key=lambda c: (rank[c], c))
-        amin = TD.get("ai_min")                             # v3.2.7：補足層的 AIMomentumScore 下限（空白＝不限）
+        amin = None if relax_ai else TD.get("ai_min")       # v3.2.7：補足層的 AIMomentumScore 下限（空白＝不限）
         return sorted((c for c, x in st.items() if c not in used and c not in block_d and not x.get("tier") and not x.get("eligibility_fails")
                        and (cmin is None or (x.get("chips") or {}).get("score") is None or x["chips"]["score"] >= cmin)
                        and ((x.get("raw") or {}).get("chg_1d") is not None)
@@ -397,6 +398,31 @@ def allocate(scores: dict, state: dict, prev_close: dict[str, float], P=None, *,
             new.append(c)
             tiers[c] = "D"
             steps.append(f"A／B／C 層不足 {H['total_min']} 檔：最後補足層補入 {c}（AIMomentumScore {_ai(st, c):.1f}，暫定）")
+            n_now += 1
+    if n_now < config.MIN_HOLDINGS and TD.get("enabled") and TD.get("ai_min") is not None:
+        # 補足層 AI ≥ 45 的候選湊不滿官方下限 20 檔 → 只為湊到 20 檔放寬分數門檻（官方下限優先；否則整份改交保底版、停損也不會執行）
+        capx = float(W["industry_cap"]) - float(W.get("industry_cap_margin", 0.005))
+        subw: dict = {}
+        for k in keep:
+            sk = (st.get(k) or {}).get("sub_industry") or ""
+            subw[sk] = subw.get(sk, 0.0) + holdings[k] * prev_close[k] / float(state["nav"])
+        for k in new:
+            sk = (st.get(k) or {}).get("sub_industry") or ""
+            subw[sk] = subw.get(sk, 0.0) + rw[-1] * inv
+        relax = []
+        for c in d_pool(relax_ai=True):                     # 優先補還有空間的子產業，避免子產業超限、整份不通過
+            sk = (st.get(c) or {}).get("sub_industry") or ""
+            if subw.get(sk, 0.0) + rw[-1] * inv <= capx:
+                relax.append(c)
+                subw[sk] = subw.get(sk, 0.0) + rw[-1] * inv
+            if len(relax) >= config.MIN_HOLDINGS - n_now:
+                break
+        for c in relax:
+            used.add(c)
+            new.append(c)
+            tiers[c] = "D"
+            steps.append(f"補足層 AI ≥ {TD['ai_min']} 的候選不足官方下限 {config.MIN_HOLDINGS} 檔：放寬分數補入 {c}"
+                         f"（AIMomentumScore {_ai(st, c):.1f}）")
             n_now += 1
     if n_now < config.MIN_HOLDINGS:
         raise InsufficientCandidates(f"三層遞補後只有 {n_now} 檔（含續抱 {len(keep)} 檔），少於官方下限 {config.MIN_HOLDINGS} 檔")

@@ -98,7 +98,7 @@ tiers:                          # B3 三層遞補（10/22；U2、U13、U14、W6�
     enabled: true               # 只補到 total_min 檔、不占名額，權重 = 最低名額權重；通過基本資格、當日漲幅 ≤ 7%，依 AIMomentumScore
     chg_1d_max: 0.07            # 關掉（false）時改走保底版
     floor_weight: true          # v3.2.7（策略組 11/9）：補足層只給最低名額權重（約 3%），不分剩餘預算
-    ai_min: null                # v3.2.7：補足層 AIMomentumScore 下限（例 45；null＝不限；待策略組）
+    ai_min: 45                  # v3.2.7：補足層 AIMomentumScore 下限（策略組 11/9 四 (b)：最低名額權重＋AI ≥ 45）；null＝不限
     order: ai                   # v3.2.7：ai＝依 AIMomentumScore；mcap＝依官方標的池順序補大型權值股（待策略組）
 
 holdings:                       # B5 檔數（A9）
@@ -106,8 +106,7 @@ holdings:                       # B5 檔數（A9）
   min_own_per_industry: 1       # 每個主力子產業至少保留 1 檔自己的股票（A、B 層沒有時用本子產業 C 層）；本子產業完全沒有可用股票才由其他子產業遞補（策略組 10/27）
   best_n: 2                     # 全池最佳 2 檔（需 A 或 B 層，與主力重疊時加權、不另補，U3）
   target: 26
-  total_min: 22                 # 本隊下限（官方 20）：補到 22 檔，留 2 檔緩衝給當日缺均價被排除的買單（v3.2.3，Q-1102-02 A 建議；
-                                #   策略組 10/31 未回覆）。真的湊不滿時仍以官方 20 檔為下限（config.MIN_HOLDINGS）
+  total_min: 20                 # 本隊下限改回官方 20 檔（策略組 11/9 五 (a)；崩跌時避免用最弱的股票補滿 22 檔）
   total_max: 30                 # 官方上限；超過先刪降碼子產業中 AIMomentumScore 最低者（T12）
 
 weights:                        # B6 權重（A9；以下比例占「可投資預算」= 1 − 目標現金，U5）
@@ -135,7 +134,7 @@ cash:                           # B7 現金（A9）
   base: 0.03                    # 一般日 = clip(3% × m, 3%, 10%)，m = 1 + k × max(0, −TAIEX 5 日報酬)（T11）
   max: 0.10
   projected_max: 0.20           # v3.2.8：試算現金上限保護；超過的預算加給新買進與可調整的持股（官方上限 25%；null＝關閉）
-  risk_off_target: null         # v3.2.7 方案 E：risk_off 時目標現金（例 0.175；null＝關閉；待策略組）
+  risk_off_target: 0.175        # v3.2.7 方案 E：risk_off 時目標現金 17.5%（策略組 11/9 一 (a) 選 E＋F）；null＝關閉
   market_multiplier_k: 10
   vol_buffer_rate: 0.00425      # 個股波動緩衝：買進金額 × (1 + max(20 日、5 日日報酬標準差)) × 0.425%（U8）
   floor: 0.03                   # 下單前試算現金（扣手續費與緩衝）< 3% → 刪最後順位新買進（R6）；B14 讀
@@ -149,8 +148,7 @@ exits:                          # B8 停損與出場（A10）
   chips_exit_days: 2            # 連續 2 個交易日 < −20 才出場（第 3 個交易日賣出）；第 2 日回到 ≥ −20 就重算（策略組 10/31）
   ma20_break_days: 2            # 連續 2 個交易日收盤 < MA20 → 出場（W3）
   ma20_break_tiers: [A, B]      # 只對買進時為 A、B 層的持股適用（策略組 10/27 選 b）；C、D 層與層級不明的不適用
-  ai_exit: {tiers: [C, D], min: 50, days: 3}   # C、D 層持股 AIMomentumScore 連續 3 日 < 50 → 第 4 日賣出（策略組 10/31 Q-A 新增；11/3 選 (c) 改為連續 3 日）；填 null 停用。
-                                #   注意：10/30 的 C 層持股 16 檔中 11 檔（含 2330）AI < 50，若 11/2 仍 < 50，11/3 的 D-Plan 會賣出
+  ai_exit: {tiers: [C, D], min: 45, days: 3}   # C、D 層持股 AIMomentumScore 連續 3 日 < 45 → 第 4 日賣出（策略組 10/31 新增；11/3 改連續 3 日；11/9 選方案 E 門檻 45）；填 null 停用。
   stop_pause: {industry_loss_ratio: 0.5, total_loss_ratio: 0.6, hard_floor: 0.15, drop_days: 3, drop_each: 0.03, drop_today: 0.05}
                                 # 停損暫停（策略組 10/31 Q-C）：子產業 > 50% 持股虧損 → 該子產業停損暫停；全部 > 60% → 全部暫停；
                                 #   暫停時觸及停損只在特殊情況賣（移動停損且仍獲利、連續 3 日每日跌 > 3%、當日跌 > 5%）；
@@ -159,7 +157,7 @@ exits:                          # B8 停損與出場（A10）
                                 # 原規則（策略組 10/31）：因籌碼、停損、MOPS、
                                 #   C／D 層 AI 轉弱出場的股票，出場後 3 個交易日內不得由 C 層（及 D 層，Q-B 待確認、A 建議）買回；
                                 #   每週調整的正常換股、A／B 層重新符合資格、已持有的股票不受限
-  ma20_pause_down_ratio: null   # v3.2.7：103 檔中前一日下跌的比例 > 此值（例 0.75）時暫停 MA20 出場，跌破天數照常累計（null＝關閉；待策略組）
+  ma20_pause_down_ratio: 0.75   # AI 供應鏈 103 檔中前一日下跌的比例 > 75% 時暫停 MA20 出場，暫停期間跌破天數歸零重算（策略組 11/9 二）；null＝關閉
   max_hold_days: null           # W4（策略組 10/23）不採用持有 20 日出場；填數字（例如 20）才啟用：持有滿 N 個交易日，仍是主力前 4 名或全池最佳 → 重新計時，否則出場
 
 news:                           # B10（B13 讀 heat_weights、item_weights）
@@ -178,7 +176,7 @@ regime:                         # B11 F4 市場部分 → risk_on／neutral／ri
   risk_on_min: 50
   risk_off_max: -50
   risk_off_penalty: 10          # risk_off 時風險控管分數全體 −10（B8）
-  force_risk_off_ma20_gap: null # v3.2.7：加權指數距月線低於此值（例 -0.08）直接判定 risk_off（null＝關閉；待策略組）
+  force_risk_off_ma20_gap: -0.08 # 加權指數距月線 < −8% 直接判定 risk_off（策略組 11/9 六 (a)）；null＝關閉
 
 llm:                            # A6 LLM 敘述與否決（方案 b'；10/21 規格，計畫 A3）
   mode: "single"                # 寫進 D-Plan 的版本：off（不用 LLM，直接走 scoring）／single（一次呼叫）／tools（工具版，尚未實作，暫同 single）

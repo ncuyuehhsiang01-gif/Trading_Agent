@@ -300,7 +300,7 @@ def test_pending_exits_counts_started():
 
 
 def test_ma20_pause_when_market_mostly_down():
-    """v3.2.7：103 檔中下跌比例 > ma20_pause_down_ratio 時暫停 MA20 出場，跌破天數照常累計。"""
+    """v3.2.7／策略組 11/9：103 檔中下跌比例 > ma20_pause_down_ratio 時暫停 MA20 出場，跌破天數歸零重算。"""
     import copy
     P2 = copy.deepcopy(P)
     P2.strategy["exits"]["ma20_pause_down_ratio"] = 0.75
@@ -311,7 +311,11 @@ def test_ma20_pause_when_market_mostly_down():
     pos = {"B1": {"stop": 1.0, "tier": "B", "below_ma20_days": 2}}
     plan = ex.daily_exits(pos, scores, _state({"B1": 1000}), {"B1": 100.0}, P2, mops={})
     assert "B1" not in plan.sells and any("暫停 MA20 出場" in n for n in plan.notes)
-    plan = ex.daily_exits(pos, scores, _state({"B1": 1000}), {"B1": 100.0}, P, mops={})   # 參數關閉 → 照常出場
+    assert pos["B1"]["below_ma20_days"] == 0                  # 暫停期間跌破天數歸零重算（策略組 11/9 二-3）
+    P_off = copy.deepcopy(P)
+    P_off.strategy["exits"]["ma20_pause_down_ratio"] = None
+    pos = {"B1": {"stop": 1.0, "tier": "B", "below_ma20_days": 2}}
+    plan = ex.daily_exits(pos, scores, _state({"B1": 1000}), {"B1": 100.0}, P_off, mops={})   # 參數關閉 → 照常出場
     assert plan.kinds.get("B1") == "ma20"
 
 
