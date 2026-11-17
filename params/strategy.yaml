@@ -133,7 +133,7 @@ cash:                           # B7 現金（A9）
   day1_budget_ratio: 0.94       # 首次建倉預算 = min(現金 × 0.94, 現金 − 淨值 × 6%)
   base: 0.03                    # 一般日 = clip(3% × m, 3%, 10%)，m = 1 + k × max(0, −TAIEX 5 日報酬)（T11）
   max: 0.10
-  projected_max: 0.20           # v3.2.8：試算現金上限保護；超過的預算加給新買進與可調整的持股（官方上限 25%；null＝關閉）
+  projected_max: 0.18           # v3.2.9：試算現金上限保護（原 0.20）；必須低於 internal_max（0.20，strategy_check），否則整股取整後略超過 20% 就不通過、改交保底版（11/17、11/18）；null＝關閉
   risk_off_target: 0.175        # v3.2.7 方案 E：risk_off 時目標現金 17.5%（策略組 11/9 一 (a) 選 E＋F）；null＝關閉
   market_multiplier_k: 10
   vol_buffer_rate: 0.00425      # 個股波動緩衝：買進金額 × (1 + max(20 日、5 日日報酬標準差)) × 0.425%（U8）
